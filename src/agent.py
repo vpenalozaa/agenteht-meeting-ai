@@ -7,6 +7,7 @@ conhece o provedor.
 """
 
 import json
+import math
 import os
 import sys
 import time
@@ -105,6 +106,34 @@ def _schema_gemini(modelo: type[BaseModel]) -> dict:
     return _converter_schema(bruto, bruto.get("$defs", {}))
 
 
+def _detalhes_erro(erro: errors.APIError) -> list[dict]:
+    """Extrai a lista `error.details` do corpo de erro da API (ou [])."""
+    corpo = erro.details if isinstance(erro.details, dict) else {}
+    detalhes = corpo.get("error", {}).get("details", [])
+    return [d for d in detalhes if isinstance(d, dict)]
+
+
+def _cota_diaria_esgotada(erro: errors.APIError) -> bool:
+    """True se o 429 for de cota diária — esperar minutos não resolve."""
+    return erro.code == 429 and any(
+        "PerDay" in violacao.get("quotaId", "")
+        for detalhe in _detalhes_erro(erro)
+        for violacao in detalhe.get("violations", [])
+    )
+
+
+def _retry_delay(erro: errors.APIError) -> int | None:
+    """Espera sugerida pela API em `RetryInfo.retryDelay` (ex: "27s"), se houver."""
+    for detalhe in _detalhes_erro(erro):
+        atraso = detalhe.get("retryDelay")
+        if isinstance(atraso, str) and atraso.endswith("s"):
+            try:
+                return math.ceil(float(atraso[:-1]))
+            except ValueError:
+                pass
+    return None
+
+
 def _chamar_llm(system_prompt: str, conteudo: str, schema: type[BaseModel]) -> str:
     """Chama o provedor de LLM e devolve a resposta como string JSON.
 
@@ -129,11 +158,18 @@ def _chamar_llm(system_prompt: str, conteudo: str, schema: type[BaseModel]) -> s
             )
             break
         except errors.APIError as erro:
-            # Só sobrecarga (503) e limite de requisições (429) passam com o
-            # tempo; 400/401/403/404 são configuração e falham na hora.
+            # Só sobrecarga (503) e limite por minuto (429) passam com o tempo;
+            # cota diária e 400/401/403/404 falham na hora.
+            if _cota_diaria_esgotada(erro):
+                raise AgenteError(
+                    f"Cota diária do Gemini esgotada para o modelo {modelo}. "
+                    "Tente novamente amanhã ou defina outro modelo em "
+                    "GEMINI_MODEL no .env."
+                ) from erro
             if erro.code not in CODIGOS_TRANSITORIOS or tentativa == MAX_TENTATIVAS:
                 raise AgenteError(f"Falha na chamada à API do Gemini: {erro}") from erro
-            espera = ESPERA_INICIAL_S * 2 ** (tentativa - 1)
+            # Prefere a espera sugerida pela API; senão, backoff exponencial.
+            espera = _retry_delay(erro) or ESPERA_INICIAL_S * 2 ** (tentativa - 1)
             print(
                 f"⏳  Erro {erro.code} na tentativa {tentativa}/{MAX_TENTATIVAS}. "
                 f"Tentativa {tentativa + 1}/{MAX_TENTATIVAS}, aguardando {espera}s...",

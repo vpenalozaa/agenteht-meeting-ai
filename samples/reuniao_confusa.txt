@@ -1,0 +1,75 @@
+Reunião sobre o onboarding de novos clientes — Squad Órion
+Data: 22/09/2026 — 14h00 às 14h45
+Participantes: Bruno (Gerente de Produto), Letícia (UX), Thiago (Backend), Paula (Customer Success)
+
+Bruno: Então, gente, a ideia hoje era falar do onboarding, porque o
+Customer Success tá reclamando que os clientes novos se perdem na primeira
+semana. Paula, você quer—
+
+Paula: É, então, o que acontece é que o cliente entra, cria a conta, e aí
+não sabe o que fazer depois. A gente recebe muito chamado tipo "cadê o
+botão de importar", sabe?
+
+Letícia: Mas isso é o que eu falei no mês passado, o fluxo de importação
+tá escondido dentro de configurações, ninguém acha aquilo. Eu tinha feito
+um protótipo com um checklist na tela inicial, lembra, Bruno?
+
+Bruno: Lembro, lembro. Mas aí tinha aquela discussão se o checklist não ia
+poluir o dashboard pros clientes antigos.
+
+Thiago: Posso só fazer um parêntese? Falando em dashboard, aquela lentidão
+que apareceu ontem de tarde era o banco, não era a aplicação. Só pra
+ninguém ficar achando que foi deploy nosso.
+
+Bruno: Ah, bom saber. Mas foi resolvido?
+
+Thiago: Mais ou menos. Normalizou sozinho, mas ninguém sabe direito por
+quê. Enfim, voltando.
+
+Paula: Então, sobre o onboarding, eu acho que talvez um vídeo curto
+resolvesse, sei lá. Ou um tour guiado.
+
+Letícia: Tour guiado todo mundo pula. Tem dado sobre isso, a taxa de
+quem pula é enorme.
+
+Paula: Tá, mas pula porque é chato, se fosse curto—
+
+Letícia: Não, eu acho que o problema não é o formato, é que a
+informação tá no lugar errado.
+
+Bruno: Pode ser as duas coisas. Não sei. Thiago, do lado técnico, mover a
+importação pra tela inicial é muito trabalho?
+
+Thiago: Depende. Se for só um atalho, é tranquilo. Se for mudar o fluxo
+inteiro, aí mexe na parte de permissões, e isso é mais delicado. Na
+verdade, falando nisso, a gente ainda tem aquele débito de permissões que
+ninguém priorizou, né? Um dia isso vai dar problema.
+
+Bruno: É, isso é outra conversa. Mas então... atalho ou fluxo novo?
+
+Letícia: Eu queria o fluxo novo, mas entendo que atalho é mais rápido.
+
+Paula: Pra mim qualquer coisa que diminua chamado já ajuda.
+
+Bruno: Hum. Eu não sei se a gente consegue decidir isso hoje, sinceramente.
+Precisava ver os números de chamado antes. Quanto que é, Paula, mais ou
+menos?
+
+Paula: Não tenho aqui agora de cabeça. É bastante, mas não sei o número.
+
+Bruno: Então. Acho que alguém precisa levantar esses números pra gente
+conseguir comparar.
+
+Letícia: E o checklist, fica como?
+
+Bruno: Fica em aberto por enquanto. Pode ser que entre, pode ser que não.
+
+Thiago: Ah, e outra coisa rápida, alguém sabe se a gente vai migrar o
+servidor de e-mail esse ano? Porque tem coisa de onboarding que depende de
+e-mail de boas-vindas.
+
+Bruno: Boa pergunta. Não sei. Teria que ver com infra.
+
+Paula: Gente, eu tenho outra call agora, preciso sair.
+
+Bruno: Tá, vamos encerrando então. Depois a gente retoma isso.

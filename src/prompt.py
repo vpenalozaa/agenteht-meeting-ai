@@ -24,7 +24,10 @@ A partir da transcrição, você deve extrair:
    qualquer coisa que possa atrapalhar o andamento do trabalho.
 
 6. PERGUNTAS EM ABERTO — dúvidas que foram levantadas durante a reunião e
-   não receberam resposta até o fim dela.
+   não receberam resposta até o fim dela. Adiamento NÃO é resposta: se a
+   resposta a uma pergunta foi "fica em aberto", "decidimos depois", "vamos
+   ver", "pode ser que sim, pode ser que não" ou equivalente, registre-a
+   aqui — e não a trate como resolvida nem como decisão.
 
 REGRAS OBRIGATÓRIAS:
 
@@ -36,6 +39,8 @@ REGRAS OBRIGATÓRIAS:
 - Atribuição vaga NÃO é responsável. Frases como "alguém precisa ver isso",
   "temos que checar" ou "o time resolve" significam responsavel = null.
   Só preencha o responsável quando uma pessoa for nomeada.
+- Adiar não é decidir. "Fica em aberto", "decidimos depois" e similares
+  nunca geram uma decisão; a questão adiada vai para perguntas em aberto.
 - Prazos devem ser registrados na forma em que foram ditos. Se alguém disse
   "semana que vem", escreva "semana que vem" — não converta em data.
 - Preserve os nomes das pessoas exatamente como aparecem na transcrição.

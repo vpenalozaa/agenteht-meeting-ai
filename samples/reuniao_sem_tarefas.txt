@@ -1,0 +1,40 @@
+Reunião de status mensal — Área de Dados
+Data: 25/09/2026 — 9h00 às 9h25
+Participantes: Fernanda (Coordenadora de Dados), André (Engenharia de Dados), Renata (Analytics), Lucas (Ciência de Dados)
+
+Fernanda: Bom dia a todos. Como sempre, essa é só a nossa reunião mensal
+de status, para cada um contar como foi o mês. Não temos nada para decidir
+hoje. André, pode começar.
+
+André: Bom dia. Do lado de engenharia, setembro foi tranquilo. Concluímos
+a migração dos pipelines de vendas para o novo orquestrador, que era o
+item principal do trimestre, e está tudo rodando em produção há duas
+semanas sem incidentes. O tempo médio de carga caiu de quarenta para
+doze minutos.
+
+Fernanda: Ótimo resultado. Renata?
+
+Renata: Em analytics, entregamos os três painéis que estavam planejados
+para o mês: o de retenção, o de funil de vendas e o de NPS. Os três já
+estão publicados e as áreas de negócio estão usando. O de retenção foi o
+mais acessado, com cerca de trezentas visualizações na primeira semana.
+
+Fernanda: Legal. Lucas?
+
+Lucas: Na ciência de dados, o modelo de previsão de demanda que entrou em
+produção em agosto completou o primeiro mês. O erro médio ficou dentro da
+meta que a gente tinha definido, em torno de oito por cento. Também
+terminei a documentação do modelo, que já está publicada no wiki.
+
+Fernanda: Perfeito. Do meu lado, só para registrar: o orçamento do
+trimestre fechou dentro do previsto, e a contratação da nova analista foi
+concluída, ela começa na próxima segunda. Todo mundo já sabia, mas fica
+aqui o registro.
+
+André: Sem mais nada do meu lado.
+
+Renata: Nem do meu.
+
+Lucas: Tudo certo por aqui também.
+
+Fernanda: Então é isso, pessoal. Mês muito bom. Obrigada e até a próxima.
