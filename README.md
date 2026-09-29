@@ -49,7 +49,7 @@ copy .env.example .env
 1. **Ative o ambiente virtual** (PowerShell, Windows):
 
    ```powershell
-   .env\Scripts\Activate.ps1
+   .\venv\Scripts\Activate.ps1
    ```
 
 2. **Configure a chave do Gemini** no arquivo `.env` na raiz do projeto
