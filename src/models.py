@@ -1,0 +1,98 @@
+"""Modelos Pydantic da ata de reunião produzida pelo agente.
+
+As descrições de cada campo são enviadas ao modelo de IA como parte do schema
+de saída, então elas funcionam como instrução de preenchimento.
+"""
+
+from pydantic import BaseModel, Field
+
+
+class Decisao(BaseModel):
+    """Uma decisão efetivamente tomada durante a reunião."""
+
+    decisao: str = Field(
+        description="A decisão tomada, em uma frase objetiva e no passado. "
+        "Registre apenas o que foi de fato decidido, não o que foi apenas discutido."
+    )
+    contexto: str | None = Field(
+        default=None,
+        description="Breve justificativa ou motivo por trás da decisão, se a "
+        "transcrição deixar claro. Deixe null se não houver contexto explícito.",
+    )
+
+
+class Tarefa(BaseModel):
+    """Um item de ação acordado na reunião."""
+
+    tarefa: str = Field(
+        description="A ação a ser executada, começando por um verbo no infinitivo "
+        "(ex: 'Revisar o contrato do fornecedor')."
+    )
+    responsavel: str | None = Field(
+        default=None,
+        description="Nome da pessoa responsável pela tarefa, exatamente como citada "
+        "na transcrição. Deixe null se ninguém foi nomeado ou se a atribuição foi "
+        "vaga (ex: 'alguém precisa ver isso'). Nunca adivinhe um responsável.",
+    )
+    prazo: str | None = Field(
+        default=None,
+        description="Prazo da tarefa como foi dito na reunião, preservando a forma "
+        "original (ex: '12/03', 'sexta-feira', 'semana que vem'). Deixe null se "
+        "nenhum prazo foi mencionado. Não converta prazos vagos em datas.",
+    )
+
+
+class Risco(BaseModel):
+    """Um risco ou ponto de atenção levantado na reunião."""
+
+    descricao: str = Field(
+        description="O risco, bloqueio ou ponto de atenção identificado, "
+        "em uma frase objetiva."
+    )
+    severidade: str | None = Field(
+        default=None,
+        description="Severidade estimada do risco: 'Baixa', 'Média' ou 'Alta'. "
+        "Deixe null se a transcrição não der elementos para estimar.",
+    )
+
+
+class PerguntaAberta(BaseModel):
+    """Uma dúvida levantada que ficou sem resposta na reunião."""
+
+    pergunta: str = Field(
+        description="A pergunta que foi levantada e não foi respondida até o fim "
+        "da reunião, formulada como pergunta direta."
+    )
+
+
+class Ata(BaseModel):
+    """Ata estruturada gerada a partir da transcrição de uma reunião."""
+
+    tipo_reuniao: str = Field(
+        description="Classificação curta do tipo de reunião (ex: 'Daily', "
+        "'Planejamento de sprint', 'Alinhamento com cliente', 'Retrospectiva')."
+    )
+    resumo: str = Field(
+        description="Resumo executivo da reunião em 3 a 5 frases, cobrindo o "
+        "objetivo do encontro e os principais pontos tratados."
+    )
+    decisoes: list[Decisao] = Field(
+        default_factory=list,
+        description="Lista de decisões tomadas. Retorne lista vazia se nenhuma "
+        "decisão foi fechada na reunião.",
+    )
+    tarefas: list[Tarefa] = Field(
+        default_factory=list,
+        description="Lista de tarefas e itens de ação acordados. Retorne lista "
+        "vazia se nenhuma tarefa foi definida.",
+    )
+    riscos: list[Risco] = Field(
+        default_factory=list,
+        description="Lista de riscos e pontos de atenção levantados. Retorne "
+        "lista vazia se nenhum risco foi mencionado.",
+    )
+    perguntas_abertas: list[PerguntaAberta] = Field(
+        default_factory=list,
+        description="Lista de perguntas que ficaram sem resposta. Retorne lista "
+        "vazia se todas as dúvidas foram resolvidas na reunião.",
+    )

@@ -1,0 +1,73 @@
+Reunião de alinhamento semanal — Squad Atlas
+Data: 16/09/2026 — 10h00 às 10h40
+Participantes: Camila (PO), Rafael (Tech Lead), Júlia (Backend), Diego (Frontend), Marcos (QA)
+
+Camila: Bom dia, pessoal. A pauta de hoje é fechar o escopo da release 2.4 e
+destravar o que ficou pendente da semana passada. Rafael, quer começar?
+
+Rafael: Bom dia. Então, sobre a release 2.4: a gente tinha três candidatos —
+o novo fluxo de exportação de relatórios, a migração do serviço de
+autenticação e o redesign da tela de configurações. Olhando o tempo que
+temos até o fim do mês, acho que não cabe tudo.
+
+Camila: Concordo. O redesign é o que tem menos impacto pro cliente agora.
+
+Júlia: E a migração de autenticação é a que mais trava outras coisas. Se a
+gente não fizer, o time de integrações continua bloqueado.
+
+Rafael: Verdade. Proposta: entra exportação de relatórios e migração de
+autenticação, o redesign fica pra 2.5.
+
+Camila: Fechado então. Release 2.4 vai com exportação e migração de auth. O
+redesign de configurações sai do escopo e vai pra 2.5.
+
+Diego: Tranquilo pro meu lado, o redesign era o meu maior pedaço mesmo.
+
+Camila: Ótimo. Júlia, como está a migração de autenticação?
+
+Júlia: O código está quase pronto, falta o script de migração dos usuários
+antigos. Eu consigo terminar e subir pra homologação até sexta-feira, dia 25.
+
+Camila: Perfeito, anota aí: Júlia entrega o script de migração até 25/09.
+
+Rafael: Uma preocupação minha: a gente nunca rodou essa migração com o volume
+real de produção. São quase 400 mil usuários. Se travar no meio, a gente fica
+com a base inconsistente e não tem rollback automático.
+
+Marcos: É, isso me preocupa também. Em homologação a base tem uns 2 mil
+registros, não dá pra extrapolar.
+
+Camila: Anotado como risco. Marcos, dá pra montar um teste de carga com massa
+sintética?
+
+Marcos: Dá, mas não essa semana. Semana que vem eu consigo olhar isso.
+
+Camila: Beleza, semana que vem então.
+
+Diego: Sobre a exportação de relatórios — no protótipo, os arquivos grandes
+estavam demorando uns 40 segundos pra gerar. Não sei se o gateway derruba
+antes disso.
+
+Rafael: Boa pergunta. Qual é o timeout do gateway em produção mesmo?
+
+Diego: Não sei, nunca olhei.
+
+Júlia: Eu também não. Acho que é config de infra.
+
+Rafael: Alguém precisa verificar isso antes da gente fechar o desenho da
+exportação, senão a gente entrega uma coisa que quebra em produção.
+
+Camila: Certo, isso precisa ser verificado.
+
+Marcos: Mais uma coisa: o cliente Vega pediu suporte a exportação em XLSX,
+não só CSV. Isso entra na 2.4?
+
+Camila: Boa pergunta, não tenho essa resposta agora. Preciso falar com o
+comercial pra entender o quanto isso é crítico pra eles.
+
+Rafael: Se entrar, muda bastante coisa no backend.
+
+Camila: Entendi. Vou deixar em aberto por enquanto.
+
+Camila: Gente, deu o horário. Obrigada a todos, semana que vem a gente
+retoma.
