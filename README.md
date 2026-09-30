@@ -114,7 +114,8 @@ vezes.
 
 - ✅ **Fase 1** — Núcleo do agente: modelos Pydantic, prompt do *Meeting Analyst*
   e script de linha de comando que gera a ata a partir de um `.txt`. *(concluída)*
-- **Fase 2** — Agente de verdade com Agents SDK, ferramentas e guardrails.
+- ✅ **Fase 2** — Agente de verdade com Agents SDK, ferramentas e guardrails.
+  *(concluída)*
   - ✅ Agent com tool de histórico (`buscar_reuniao_anterior`) e histórico
     local em `data/historico.json`. *(concluída)*
   - ✅ Guardrails de entrada (é transcrição de reunião?) e de saída
@@ -124,4 +125,4 @@ vezes.
 - **Fase 5** — Camada de ação: criar tarefas, consultar SharePoint, follow-ups.
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
 
-> Status atual: **Fase 2 em andamento — Agent com tool de histórico e guardrails concluídos.**
+> Status atual: **Fase 2 concluída — Agent com tool de histórico e guardrails.**
