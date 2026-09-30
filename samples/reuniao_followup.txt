@@ -1,0 +1,34 @@
+Reunião de acompanhamento — Squad Atlas
+Data: 30/09/2026 — 10h00 às 10h20
+Participantes: Camila (PO), Rafael (Tech Lead), Júlia (Backend), Marcos (QA)
+
+Camila: Bom dia. Reunião rápida pra ver como está a migração de
+autenticação, que é o item mais crítico da release 2.4.
+
+Júlia: Bom dia. O script de migração ficou pronto, mas não consegui subir
+pra homologação no dia combinado. Tive que corrigir um problema com os
+usuários que têm login social, que o script não tratava. Subi ontem.
+
+Rafael: E o rollback? Da última vez esse era o ponto que mais preocupava.
+
+Júlia: Implementei um rollback manual por lote. Não é automático, mas dá
+pra reverter mil usuários por vez se algo der errado.
+
+Marcos: O teste de carga com massa sintética rodou na sexta. Com cem mil
+usuários passou bem, mas com os quatrocentos mil completos o tempo total
+ficou em quase seis horas, o que é mais do que a janela de manutenção.
+
+Rafael: Seis horas não dá. A janela é de quatro. Vamos ter que fazer a
+migração em duas noites, metade dos usuários em cada.
+
+Camila: Concordo, fechado então: migração em duas janelas. Júlia, você
+consegue adaptar o script pra rodar por faixa de usuários até quarta que
+vem?
+
+Júlia: Consigo.
+
+Camila: E o timeout do gateway, alguém descobriu?
+
+Rafael: Ainda não. Continua em aberto.
+
+Camila: Tá. Por hoje é isso, obrigada.

@@ -101,7 +101,7 @@ def main() -> int:
     print(f"🤖  Analisando {caminho.name}...", flush=True)
 
     try:
-        ata = analisar_reuniao(transcricao)
+        ata = analisar_reuniao(transcricao, arquivo_origem=caminho.name)
     except AgenteError as erro:
         print(f"\n❌  {erro}", file=sys.stderr)
         return 1

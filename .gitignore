@@ -48,3 +48,6 @@ desktop.ini
 # Saídas geradas pelo agente
 output/
 *.log
+
+# Histórico local de atas (Fase 2; migra para banco na Fase 3)
+data/

@@ -13,7 +13,8 @@ sistemas (e-mail, Teams, banco de dados, gestores de tarefas).
 | Camada | Ferramenta |
 | --- | --- |
 | Linguagem | Python 3.12 |
-| LLM | Gemini (SDK `google-genai`) |
+| Framework de agente | OpenAI Agents SDK (`openai-agents`) |
+| LLM | Gemini, via endpoint compatível com a API da OpenAI |
 | Validação de dados | Pydantic |
 | Configuração | python-dotenv |
 | Testes | pytest |
@@ -89,14 +90,38 @@ O modelo padrão é `gemini-3.8-flash`. Em erros temporários (503 de sobrecarga
 ou 429 de limite por minuto), o agente tenta de novo automaticamente até 5
 vezes.
 
+### Guardrails
+
+- **Entrada:** antes de qualquer chamada à API, o agente recusa textos que não
+  parecem uma transcrição de reunião (vazios, com menos de 100 caracteres ou
+  sem falas no formato `Nome: fala` de ao menos 2 pessoas).
+- **Saída:** se o modelo atribuir uma tarefa a alguém cujo nome não aparece na
+  transcrição (possível alucinação), o responsável é definido como `null` e um
+  aviso é exibido no console. A ata segue e é salva normalmente.
+
+## Limitações conhecidas
+
+- **Formato da transcrição:** o guardrail de entrada assume falas no formato
+  `Nome: fala` (com horário e papel opcionais, ex: `[10:01] Camila (PO): ...`).
+  Ainda não há suporte ao formato **VTT** usado pelo Microsoft Teams
+  (`<v Nome>fala</v>`); transcrições nesse formato são recusadas. Isso será
+  tratado na **Fase 4**, junto com a integração com o Teams.
+- **Cota do plano gratuito:** veja [Limites do plano gratuito do
+  Gemini](#limites-do-plano-gratuito-do-gemini). Cada ata pode usar mais de
+  uma requisição (buscas no histórico + geração da ata).
+
 ## Roteiro
 
 - ✅ **Fase 1** — Núcleo do agente: modelos Pydantic, prompt do *Meeting Analyst*
   e script de linha de comando que gera a ata a partir de um `.txt`. *(concluída)*
 - **Fase 2** — Agente de verdade com Agents SDK, ferramentas e guardrails.
+  - ✅ Agent com tool de histórico (`buscar_reuniao_anterior`) e histórico
+    local em `data/historico.json`. *(concluída)*
+  - ✅ Guardrails de entrada (é transcrição de reunião?) e de saída
+    (responsáveis existem na transcrição?). *(concluída)*
 - **Fase 3** — Automação com n8n, histórico em banco de dados e ata formatada.
 - **Fase 4** — Integração com Microsoft Teams via Graph API.
 - **Fase 5** — Camada de ação: criar tarefas, consultar SharePoint, follow-ups.
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
 
-> Status atual: **Fase 1 concluída — iniciando a Fase 2.**
+> Status atual: **Fase 2 em andamento — Agent com tool de histórico e guardrails concluídos.**
