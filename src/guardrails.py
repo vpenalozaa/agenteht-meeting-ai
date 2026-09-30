@@ -23,7 +23,7 @@ from agents import (
 )
 
 from models import Ata
-from storage import normalizar
+from database import normalizar
 
 MIN_CARACTERES = 100
 MIN_FALAS = 3

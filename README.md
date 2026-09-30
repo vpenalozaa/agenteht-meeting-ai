@@ -117,7 +117,7 @@ vezes.
 - ✅ **Fase 2** — Agente de verdade com Agents SDK, ferramentas e guardrails.
   *(concluída)*
   - ✅ Agent com tool de histórico (`buscar_reuniao_anterior`) e histórico
-    local em `data/historico.json`. *(concluída)*
+    local em `data/agenteht.db` (SQLite). *(concluída)*
   - ✅ Guardrails de entrada (é transcrição de reunião?) e de saída
     (responsáveis existem na transcrição?). *(concluída)*
 - **Fase 3** — Automação com n8n, histórico em banco de dados e ata formatada.

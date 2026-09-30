@@ -4,7 +4,7 @@ import sys
 
 from agents import function_tool
 
-from storage import buscar_atas_por_palavra_chave
+from database import buscar_atas_por_palavra_chave
 
 # Limita o texto devolvido ao modelo: só as reuniões mais recentes.
 MAX_REUNIOES = 3

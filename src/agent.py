@@ -40,7 +40,7 @@ from guardrails import (
 )
 from models import Ata
 from prompt import SYSTEM_PROMPT
-from storage import salvar_ata
+from database import salvar_ata
 from tools import buscar_reuniao_anterior
 
 # Modelo padrão; pode ser sobrescrito no .env com GEMINI_MODEL.
