@@ -1,4 +1,4 @@
-google-genai
+openai-agents
 pydantic
 python-dotenv
 pytest

@@ -1,35 +1,55 @@
 """Núcleo do agente: transforma uma transcrição em uma Ata validada.
 
-A chamada ao provedor de LLM fica isolada em `_chamar_llm`. Para trocar de
-provedor (Anthropic, OpenAI, um modelo local), basta reescrever essa função:
-ela recebe prompt + schema e devolve uma string JSON. O resto do módulo não
-conhece o provedor.
+Usa o OpenAI Agents SDK com o Gemini pelo endpoint compatível com a API da
+OpenAI (caminho nativo do SDK para provedores não-OpenAI: `AsyncOpenAI` com
+`base_url` + `OpenAIChatCompletionsModel`). O agente recebe o SYSTEM_PROMPT,
+pode consultar o histórico com a tool `buscar_reuniao_anterior` e devolve
+uma `Ata` validada pelo próprio SDK (`output_type=Ata`).
 """
 
-import json
 import math
 import os
+import re
 import sys
-import time
 from pathlib import Path
 
+import openai
+from agents import (
+    Agent,
+    AgentsException,
+    MaxTurnsExceeded,
+    ModelBehaviorError,
+    ModelRetrySettings,
+    ModelSettings,
+    OpenAIChatCompletionsModel,
+    RetryDecision,
+    RetryPolicyContext,
+    Runner,
+    set_tracing_disabled,
+)
 from dotenv import load_dotenv
-from google import genai
-from google.genai import errors, types
-from pydantic import BaseModel, ValidationError
 
 from models import Ata
 from prompt import SYSTEM_PROMPT
+from storage import salvar_ata
+from tools import buscar_reuniao_anterior
 
 # Modelo padrão; pode ser sobrescrito no .env com GEMINI_MODEL.
 MODELO_PADRAO = "gemini-3.8-flash"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 # Retry para erros transitórios da API: 503 (sobrecarga) e 429 (rate limit).
 MAX_TENTATIVAS = 5
 ESPERA_INICIAL_S = 2  # dobra a cada tentativa: 2s, 4s, 8s, 16s
 CODIGOS_TRANSITORIOS = {429, 503}
 
+# Chamadas ao modelo por análise: gerar a ata + eventuais buscas no histórico.
+MAX_TURNOS = 6
+
 _RAIZ = Path(__file__).resolve().parent.parent
+
+# Sem chave da platform.openai.com não há para onde exportar traces.
+set_tracing_disabled(True)
 
 
 class AgenteError(RuntimeError):
@@ -50,170 +70,117 @@ def _carregar_api_key() -> str:
     return api_key
 
 
-# Chaves do JSON Schema do Pydantic que o schema do Gemini não aceita.
-_CHAVES_IGNORADAS = {"title", "default", "additionalProperties", "$schema", "$defs"}
+def _texto_erro(erro: BaseException) -> str:
+    """Mensagem + corpo do erro da API, onde o Gemini põe quotaId e retryDelay."""
+    return f"{erro} {getattr(erro, 'body', '')}"
 
 
-def _converter_schema(no: dict, defs: dict) -> dict:
-    """Converte um nó de JSON Schema do Pydantic para o dialeto do Gemini.
-
-    O Gemini aceita um subconjunto do JSON Schema: sem `$ref`, sem `default` e
-    sem `anyOf`. Esta função resolve as referências, traduz os opcionais
-    (`str | None`) para `nullable` e descarta as chaves não suportadas.
-    """
-    if "$ref" in no:
-        nome = no["$ref"].rsplit("/", 1)[-1]
-        resolvido = _converter_schema(defs[nome], defs)
-        # A descrição do campo que aponta para o $ref tem prioridade.
-        if "description" in no:
-            resolvido["description"] = no["description"]
-        return resolvido
-
-    # `str | None` vira {"anyOf": [{"type": "string"}, {"type": "null"}]}.
-    if "anyOf" in no:
-        variantes = [v for v in no["anyOf"] if v.get("type") != "null"]
-        anulavel = len(variantes) < len(no["anyOf"])
-        convertido = _converter_schema(variantes[0], defs) if variantes else {}
-        convertido["nullable"] = anulavel
-        if "description" in no:
-            convertido["description"] = no["description"]
-        return convertido
-
-    convertido: dict = {}
-    for chave, valor in no.items():
-        if chave in _CHAVES_IGNORADAS:
-            continue
-        if chave == "properties":
-            convertido["properties"] = {
-                campo: _converter_schema(sub, defs) for campo, sub in valor.items()
-            }
-        elif chave == "items":
-            convertido["items"] = _converter_schema(valor, defs)
-        else:
-            convertido[chave] = valor
-
-    # Exigimos todos os campos: assim o modelo devolve `null` explicitamente
-    # em vez de omitir a chave quando não encontra a informação.
-    if "properties" in convertido:
-        convertido["required"] = list(convertido["properties"])
-
-    return convertido
-
-
-def _schema_gemini(modelo: type[BaseModel]) -> dict:
-    """Monta o schema de saída do Gemini a partir de um modelo Pydantic."""
-    bruto = modelo.model_json_schema()
-    return _converter_schema(bruto, bruto.get("$defs", {}))
-
-
-def _detalhes_erro(erro: errors.APIError) -> list[dict]:
-    """Extrai a lista `error.details` do corpo de erro da API (ou [])."""
-    corpo = erro.details if isinstance(erro.details, dict) else {}
-    detalhes = corpo.get("error", {}).get("details", [])
-    return [d for d in detalhes if isinstance(d, dict)]
-
-
-def _cota_diaria_esgotada(erro: errors.APIError) -> bool:
+def _cota_diaria_esgotada(erro: BaseException) -> bool:
     """True se o 429 for de cota diária — esperar minutos não resolve."""
-    return erro.code == 429 and any(
-        "PerDay" in violacao.get("quotaId", "")
-        for detalhe in _detalhes_erro(erro)
-        for violacao in detalhe.get("violations", [])
-    )
+    return getattr(erro, "status_code", None) == 429 and "PerDay" in _texto_erro(erro)
 
 
-def _retry_delay(erro: errors.APIError) -> int | None:
-    """Espera sugerida pela API em `RetryInfo.retryDelay` (ex: "27s"), se houver."""
-    for detalhe in _detalhes_erro(erro):
-        atraso = detalhe.get("retryDelay")
-        if isinstance(atraso, str) and atraso.endswith("s"):
-            try:
-                return math.ceil(float(atraso[:-1]))
-            except ValueError:
-                pass
-    return None
+def _retry_delay(erro: BaseException) -> int | None:
+    """Espera sugerida pela API em `retryDelay` (ex: "27s"), se houver."""
+    achado = re.search(r"retryDelay'?\"?\s*:\s*'?\"?(\d+(?:\.\d+)?)s", _texto_erro(erro))
+    return math.ceil(float(achado.group(1))) if achado else None
 
 
-def _chamar_llm(system_prompt: str, conteudo: str, schema: type[BaseModel]) -> str:
-    """Chama o provedor de LLM e devolve a resposta como string JSON.
+def _politica_retry(contexto: RetryPolicyContext) -> bool | RetryDecision:
+    """Decide, a cada falha de chamada ao modelo, se vale tentar de novo.
 
-    Esta é a única função do projeto que conhece o provedor. O `schema` é
-    enviado ao modelo como structured output, forçando a resposta a obedecer
-    exatamente ao formato do modelo Pydantic.
+    Só sobrecarga (503) e limite por minuto (429) passam com o tempo; cota
+    diária e 400/401/403/404 falham na hora.
     """
-    client = genai.Client(api_key=_carregar_api_key())
-    modelo = os.getenv("GEMINI_MODEL", MODELO_PADRAO)
-    config = types.GenerateContentConfig(
-        system_instruction=system_prompt,
-        response_mime_type="application/json",
-        response_schema=_schema_gemini(schema),
-        # Sem tools no projeto: desliga o AFC e o aviso que ele imprime.
-        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    erro = contexto.error
+    codigo = contexto.normalized.status_code
+    if codigo not in CODIGOS_TRANSITORIOS or _cota_diaria_esgotada(erro):
+        return False
+    # Prefere a espera sugerida pela API; senão, backoff exponencial.
+    espera = (
+        _retry_delay(erro)
+        or contexto.normalized.retry_after
+        or ESPERA_INICIAL_S * 2 ** (contexto.attempt - 1)
+    )
+    print(
+        f"⏳  Erro {codigo} na tentativa {contexto.attempt}/{MAX_TENTATIVAS}. "
+        f"Tentativa {contexto.attempt + 1}/{MAX_TENTATIVAS}, aguardando {espera}s...",
+        file=sys.stderr,
+        flush=True,
+    )
+    return RetryDecision(retry=True, delay=espera)
+
+
+def _criar_agente() -> Agent[None]:
+    client = openai.AsyncOpenAI(
+        api_key=_carregar_api_key(),
+        base_url=GEMINI_BASE_URL,
+        max_retries=0,  # quem decide o retry é a política acima
+    )
+    return Agent(
+        name="Analista de Reuniões",
+        instructions=SYSTEM_PROMPT,
+        model=OpenAIChatCompletionsModel(
+            model=os.getenv("GEMINI_MODEL", MODELO_PADRAO),
+            openai_client=client,
+        ),
+        model_settings=ModelSettings(
+            retry=ModelRetrySettings(
+                max_retries=MAX_TENTATIVAS - 1, policy=_politica_retry
+            )
+        ),
+        tools=[buscar_reuniao_anterior],
+        output_type=Ata,
     )
 
-    for tentativa in range(1, MAX_TENTATIVAS + 1):
-        try:
-            resposta = client.models.generate_content(
-                model=modelo, contents=conteudo, config=config
-            )
-            break
-        except errors.APIError as erro:
-            # Só sobrecarga (503) e limite por minuto (429) passam com o tempo;
-            # cota diária e 400/401/403/404 falham na hora.
-            if _cota_diaria_esgotada(erro):
-                raise AgenteError(
-                    f"Cota diária do Gemini esgotada para o modelo {modelo}. "
-                    "Tente novamente amanhã ou defina outro modelo em "
-                    "GEMINI_MODEL no .env."
-                ) from erro
-            if erro.code not in CODIGOS_TRANSITORIOS or tentativa == MAX_TENTATIVAS:
-                raise AgenteError(f"Falha na chamada à API do Gemini: {erro}") from erro
-            # Prefere a espera sugerida pela API; senão, backoff exponencial.
-            espera = _retry_delay(erro) or ESPERA_INICIAL_S * 2 ** (tentativa - 1)
-            print(
-                f"⏳  Erro {erro.code} na tentativa {tentativa}/{MAX_TENTATIVAS}. "
-                f"Tentativa {tentativa + 1}/{MAX_TENTATIVAS}, aguardando {espera}s...",
-                file=sys.stderr,
-                flush=True,
-            )
-            time.sleep(espera)
-        except Exception as erro:  # erros de rede, resposta malformada, etc.
-            raise AgenteError(f"Falha na chamada à API do Gemini: {erro}") from erro
 
-    texto = (resposta.text or "").strip()
-    if not texto:
-        raise AgenteError(
-            "A API do Gemini retornou uma resposta vazia. "
-            "Isso costuma acontecer quando o conteúdo é bloqueado por filtros "
-            "de segurança ou quando a transcrição excede o limite do modelo."
+def _erro_api(erro: openai.APIStatusError) -> AgenteError:
+    modelo = os.getenv("GEMINI_MODEL", MODELO_PADRAO)
+    if _cota_diaria_esgotada(erro):
+        return AgenteError(
+            f"Cota diária do Gemini esgotada para o modelo {modelo}. "
+            "Tente novamente amanhã ou defina outro modelo em GEMINI_MODEL no .env."
         )
-    return texto
+    return AgenteError(f"Falha na chamada à API do Gemini: {erro}")
 
 
-def analisar_reuniao(transcricao: str) -> Ata:
-    """Analisa a transcrição de uma reunião e devolve a ata validada."""
+def analisar_reuniao(transcricao: str, arquivo_origem: str = "<sem arquivo>") -> Ata:
+    """Analisa a transcrição de uma reunião, salva no histórico e devolve a ata.
+
+    `arquivo_origem` só identifica a ata no histórico local.
+    """
     transcricao = transcricao.strip()
     if not transcricao:
         raise AgenteError("A transcrição está vazia — nada a analisar.")
 
-    bruto = _chamar_llm(
-        system_prompt=SYSTEM_PROMPT,
-        conteudo=f"Analise a transcrição de reunião a seguir:\n\n{transcricao}",
-        schema=Ata,
-    )
-
     try:
-        dados = json.loads(bruto)
-    except json.JSONDecodeError as erro:
-        raise AgenteError(
-            f"A resposta do modelo não é um JSON válido: {erro}\n"
-            f"Resposta recebida:\n{bruto[:500]}"
-        ) from erro
-
-    try:
-        return Ata.model_validate(dados)
-    except ValidationError as erro:
+        resultado = Runner.run_sync(
+            _criar_agente(),
+            f"Analise a transcrição de reunião a seguir:\n\n{transcricao}",
+            max_turns=MAX_TURNOS,
+        )
+    except openai.APIStatusError as erro:
+        raise _erro_api(erro) from erro
+    except openai.APIConnectionError as erro:
+        raise AgenteError(f"Não foi possível conectar à API do Gemini: {erro}") from erro
+    except ModelBehaviorError as erro:
         raise AgenteError(
             "A resposta do modelo não corresponde ao schema esperado da Ata:\n"
             f"{erro}"
         ) from erro
+    except MaxTurnsExceeded as erro:
+        raise AgenteError(
+            f"O agente passou de {MAX_TURNOS} chamadas ao modelo sem concluir a ata."
+        ) from erro
+    except AgentsException as erro:
+        raise AgenteError(f"Falha na execução do agente: {erro}") from erro
+
+    ata = resultado.final_output_as(Ata, raise_if_incorrect_type=True)
+
+    # A ata já foi gerada; falha ao gravar o histórico não deve descartá-la.
+    try:
+        salvar_ata(ata, arquivo_origem)
+    except OSError as erro:
+        print(f"⚠️  Não foi possível salvar a ata no histórico: {erro}", file=sys.stderr)
+
+    return ata

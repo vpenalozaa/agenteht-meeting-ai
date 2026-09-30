@@ -1,0 +1,60 @@
+"""Ferramentas (tools) que o agente pode decidir usar durante a análise."""
+
+import sys
+
+from agents import function_tool
+
+from storage import buscar_atas_por_palavra_chave
+
+# Limita o texto devolvido ao modelo: só as reuniões mais recentes.
+MAX_REUNIOES = 3
+
+
+def _formatar_registro(registro: dict) -> str:
+    ata = registro.get("ata", {})
+    linhas = [
+        f"- Reunião registrada em {registro.get('data_registro', '?')} "
+        f"(arquivo: {registro.get('arquivo_origem', '?')}) — {ata.get('tipo_reuniao', '?')}",
+        f"  Resumo: {ata.get('resumo', '')}",
+    ]
+    for decisao in ata.get("decisoes", []):
+        linhas.append(f"  Decisão: {decisao.get('decisao', '')}")
+    for tarefa in ata.get("tarefas", []):
+        linhas.append(
+            f"  Tarefa: {tarefa.get('tarefa', '')} "
+            f"(responsável: {tarefa.get('responsavel') or 'não definido'}, "
+            f"prazo: {tarefa.get('prazo') or 'não definido'})"
+        )
+    return "\n".join(linhas)
+
+
+def _buscar_reuniao_anterior(termo: str) -> str:
+    registros = buscar_atas_por_palavra_chave(termo)
+    print(
+        f"🔎  Consultando histórico: '{termo}' → {len(registros)} reunião(ões)",
+        file=sys.stderr,
+        flush=True,
+    )
+    if not registros:
+        return f"Nenhuma reunião anterior no histórico menciona '{termo}'."
+    cabecalho = (
+        f"{len(registros)} reunião(ões) anterior(es) mencionam '{termo}'. "
+        f"Mais recentes primeiro (até {MAX_REUNIOES}):"
+    )
+    corpo = [_formatar_registro(r) for r in registros[:MAX_REUNIOES]]
+    return "\n".join([cabecalho, *corpo])
+
+
+@function_tool
+def buscar_reuniao_anterior(termo: str) -> str:
+    """Busca no histórico reuniões anteriores que mencionam um termo.
+
+    Use para dar contexto a assuntos recorrentes: projetos, releases,
+    clientes, sistemas ou pendências citados na reunião atual. Devolve o
+    resumo, as decisões e as tarefas das reuniões encontradas.
+
+    Args:
+        termo: Palavra-chave ou expressão curta a buscar (ex: "release 2.4",
+            "migração de autenticação", "cliente Vega").
+    """
+    return _buscar_reuniao_anterior(termo)
