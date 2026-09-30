@@ -26,7 +26,7 @@ def _carregar() -> list[dict]:
     return dados if isinstance(dados, list) else []
 
 
-def _normalizar(texto: str) -> str:
+def normalizar(texto: str) -> str:
     """Minúsculas e sem acentos, para 'Migração' casar com 'migracao'."""
     decomposto = unicodedata.normalize("NFKD", texto.casefold())
     return "".join(c for c in decomposto if not unicodedata.combining(c))
@@ -53,14 +53,14 @@ def buscar_atas_por_palavra_chave(palavra: str) -> list[dict]:
 
     A busca ignora maiúsculas e acentos. Os mais recentes vêm primeiro.
     """
-    termos = _normalizar(palavra).split()
+    termos = normalizar(palavra).split()
     if not termos:
         return []
     encontrados = [
         registro
         for registro in _carregar()
         if all(
-            termo in _normalizar(json.dumps(registro.get("ata", {}), ensure_ascii=False))
+            termo in normalizar(json.dumps(registro.get("ata", {}), ensure_ascii=False))
             for termo in termos
         )
     ]

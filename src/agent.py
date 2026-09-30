@@ -4,7 +4,9 @@ Usa o OpenAI Agents SDK com o Gemini pelo endpoint compatível com a API da
 OpenAI (caminho nativo do SDK para provedores não-OpenAI: `AsyncOpenAI` com
 `base_url` + `OpenAIChatCompletionsModel`). O agente recebe o SYSTEM_PROMPT,
 pode consultar o histórico com a tool `buscar_reuniao_anterior` e devolve
-uma `Ata` validada pelo próprio SDK (`output_type=Ata`).
+uma `Ata` validada pelo próprio SDK (`output_type=Ata`). Dois guardrails
+(src/guardrails.py) barram textos que não são reunião antes de qualquer
+chamada ao modelo e anulam (com aviso) responsáveis ausentes da transcrição.
 """
 
 import math
@@ -17,6 +19,7 @@ import openai
 from agents import (
     Agent,
     AgentsException,
+    InputGuardrailTripwireTriggered,
     MaxTurnsExceeded,
     ModelBehaviorError,
     ModelRetrySettings,
@@ -29,6 +32,12 @@ from agents import (
 )
 from dotenv import load_dotenv
 
+from guardrails import (
+    MENSAGEM_ENTRADA_INVALIDA,
+    ContextoAnalise,
+    validar_entrada,
+    validar_saida,
+)
 from models import Ata
 from prompt import SYSTEM_PROMPT
 from storage import salvar_ata
@@ -111,7 +120,7 @@ def _politica_retry(contexto: RetryPolicyContext) -> bool | RetryDecision:
     return RetryDecision(retry=True, delay=espera)
 
 
-def _criar_agente() -> Agent[None]:
+def _criar_agente() -> Agent[ContextoAnalise]:
     client = openai.AsyncOpenAI(
         api_key=_carregar_api_key(),
         base_url=GEMINI_BASE_URL,
@@ -131,6 +140,8 @@ def _criar_agente() -> Agent[None]:
         ),
         tools=[buscar_reuniao_anterior],
         output_type=Ata,
+        input_guardrails=[validar_entrada],
+        output_guardrails=[validar_saida],
     )
 
 
@@ -150,15 +161,17 @@ def analisar_reuniao(transcricao: str, arquivo_origem: str = "<sem arquivo>") ->
     `arquivo_origem` só identifica a ata no histórico local.
     """
     transcricao = transcricao.strip()
-    if not transcricao:
-        raise AgenteError("A transcrição está vazia — nada a analisar.")
 
     try:
         resultado = Runner.run_sync(
             _criar_agente(),
-            f"Analise a transcrição de reunião a seguir:\n\n{transcricao}",
+            transcricao,
+            context=ContextoAnalise(transcricao=transcricao),
             max_turns=MAX_TURNOS,
         )
+    except InputGuardrailTripwireTriggered as erro:
+        motivo = erro.guardrail_result.output.output_info
+        raise AgenteError(f"{MENSAGEM_ENTRADA_INVALIDA}\n   Motivo: {motivo}") from erro
     except openai.APIStatusError as erro:
         raise _erro_api(erro) from erro
     except openai.APIConnectionError as erro:
