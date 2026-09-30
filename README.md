@@ -13,7 +13,8 @@ sistemas (e-mail, Teams, banco de dados, gestores de tarefas).
 | Camada | Ferramenta |
 | --- | --- |
 | Linguagem | Python 3.12 |
-| LLM | Gemini (SDK `google-genai`) |
+| Framework de agente | OpenAI Agents SDK (`openai-agents`) |
+| LLM | Gemini, via endpoint compatível com a API da OpenAI |
 | Validação de dados | Pydantic |
 | Configuração | python-dotenv |
 | Testes | pytest |
@@ -94,9 +95,12 @@ vezes.
 - ✅ **Fase 1** — Núcleo do agente: modelos Pydantic, prompt do *Meeting Analyst*
   e script de linha de comando que gera a ata a partir de um `.txt`. *(concluída)*
 - **Fase 2** — Agente de verdade com Agents SDK, ferramentas e guardrails.
+  - ✅ Agent com tool de histórico (`buscar_reuniao_anterior`) e histórico
+    local em `data/historico.json`. *(concluída)*
+  - ⬜ Guardrails.
 - **Fase 3** — Automação com n8n, histórico em banco de dados e ata formatada.
 - **Fase 4** — Integração com Microsoft Teams via Graph API.
 - **Fase 5** — Camada de ação: criar tarefas, consultar SharePoint, follow-ups.
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
 
-> Status atual: **Fase 1 concluída — iniciando a Fase 2.**
+> Status atual: **Fase 2 em andamento — Agent com tool de histórico concluído.**

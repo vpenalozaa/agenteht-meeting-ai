@@ -14,6 +14,7 @@ from models import Ata, Decisao, PerguntaAberta, Risco, Tarefa  # noqa: E402
 def _ata_completa() -> dict:
     return {
         "tipo_reuniao": "Planejamento de sprint",
+        "data_reuniao": "16/09/2026",
         "resumo": "Reunião para definir o escopo da release 2.4.",
         "decisoes": [
             {"decisao": "Redesign adiado para a 2.5.", "contexto": "Falta de prazo."}
@@ -30,6 +31,7 @@ def test_ata_valida_com_todos_os_campos():
     ata = Ata.model_validate(_ata_completa())
 
     assert ata.tipo_reuniao == "Planejamento de sprint"
+    assert ata.data_reuniao == "16/09/2026"
     assert ata.decisoes == [
         Decisao(decisao="Redesign adiado para a 2.5.", contexto="Falta de prazo.")
     ]
@@ -59,6 +61,7 @@ def test_listas_omitidas_viram_listas_vazias():
     ata = Ata(tipo_reuniao="Daily", resumo="Só status.")
 
     assert ata.decisoes == ata.tarefas == ata.riscos == ata.perguntas_abertas == []
+    assert ata.data_reuniao is None
 
 
 def test_campos_opcionais_aceitam_null():

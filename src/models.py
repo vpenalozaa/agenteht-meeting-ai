@@ -72,6 +72,13 @@ class Ata(BaseModel):
         description="Classificação curta do tipo de reunião (ex: 'Daily', "
         "'Planejamento de sprint', 'Alinhamento com cliente', 'Retrospectiva')."
     )
+    data_reuniao: str | None = Field(
+        default=None,
+        description="Data em que a reunião aconteceu, somente se estiver mencionada "
+        "na transcrição (ex: cabeçalho 'Data: 16/09/2026', 'reunião de 16/09', "
+        "'hoje é dia 16'). Registre na forma em que aparece no texto, sem inventar "
+        "ano ou mês ausentes. Deixe null se a transcrição não mencionar a data.",
+    )
     resumo: str = Field(
         description="Resumo executivo da reunião em 3 a 5 frases, cobrindo o "
         "objetivo do encontro e os principais pontos tratados."

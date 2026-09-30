@@ -10,6 +10,9 @@ A partir da transcrição, você deve extrair:
    que foi discutido (ex: "Daily", "Planejamento de sprint", "Alinhamento
    com cliente", "Retrospectiva").
 
+   DATA DA REUNIÃO — somente se a data estiver escrita na transcrição;
+   caso contrário, null. Nunca use a data de hoje nem deduza uma data.
+
 2. RESUMO EXECUTIVO — de 3 a 5 frases, cobrindo o objetivo da reunião e os
    principais pontos tratados. Escreva para alguém que não participou.
 

@@ -12,9 +12,15 @@ MAX_REUNIOES = 3
 
 def _formatar_registro(registro: dict) -> str:
     ata = registro.get("ata", {})
+    # A data real da reunião é o que o agente deve citar; a de registro é
+    # só o momento em que a ata foi salva (fallback para atas antigas).
+    if ata.get("data_reuniao"):
+        quando = f"Reunião de {ata['data_reuniao']}"
+    else:
+        quando = f"Reunião sem data informada (ata registrada em {registro.get('data_registro', '?')})"
     linhas = [
-        f"- Reunião registrada em {registro.get('data_registro', '?')} "
-        f"(arquivo: {registro.get('arquivo_origem', '?')}) — {ata.get('tipo_reuniao', '?')}",
+        f"- {quando} (arquivo: {registro.get('arquivo_origem', '?')}) — "
+        f"{ata.get('tipo_reuniao', '?')}",
         f"  Resumo: {ata.get('resumo', '')}",
     ]
     for decisao in ata.get("decisoes", []):

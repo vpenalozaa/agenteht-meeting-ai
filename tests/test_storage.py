@@ -87,5 +87,24 @@ def test_tool_resume_reunioes_encontradas():
     assert "Subir o script de migração (responsável: Júlia, prazo: não definido)" in texto
 
 
+def test_salvar_preserva_data_reuniao():
+    storage.salvar_ata(_ata("Escopo da release 2.4.", data_reuniao="16/09/2026"), "a.txt")
+
+    [registro] = storage.buscar_atas_por_palavra_chave("release")
+    assert registro["ata"]["data_reuniao"] == "16/09/2026"
+
+
+def test_tool_cita_data_da_reuniao_quando_existe():
+    storage.salvar_ata(_ata("Escopo da release 2.4.", data_reuniao="16/09/2026"), "a.txt")
+
+    assert "- Reunião de 16/09/2026 (arquivo: a.txt)" in _buscar_reuniao_anterior("release")
+
+
+def test_tool_sem_data_da_reuniao_usa_data_de_registro():
+    storage.salvar_ata(_ata("Escopo da release 2.4."), "a.txt")
+
+    assert "Reunião sem data informada (ata registrada em" in _buscar_reuniao_anterior("release")
+
+
 def test_tool_sem_resultado_avisa():
     assert "Nenhuma reunião anterior" in _buscar_reuniao_anterior("inexistente")
