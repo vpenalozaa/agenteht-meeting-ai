@@ -2,12 +2,15 @@
 
 Uso:
     python src/main.py samples/reuniao_exemplo.txt
+    python src/main.py samples/reuniao_exemplo.txt --html
 """
 
+import argparse
 import sys
 from pathlib import Path
 
 from agent import AgenteError, analisar_reuniao
+from exportar_html import salvar_html
 from models import Ata
 
 LARGURA = 72
@@ -76,14 +79,58 @@ def imprimir_ata(ata: Ata) -> None:
     print("═" * LARGURA)
 
 
+# Erros de uso que o argparse escreve em inglês, com a tradução do começo.
+_ERROS_ARGPARSE = {
+    "the following arguments are required: ": "faltam argumentos obrigatórios: ",
+    "unrecognized arguments: ": "argumentos não reconhecidos: ",
+}
+
+
+class _FormatadorPt(argparse.HelpFormatter):
+    """Troca o prefixo "usage:" do argparse por "Uso:"."""
+
+    def add_usage(self, usage, actions, groups, prefix=None):
+        super().add_usage(usage, actions, groups, prefix or "Uso: ")
+
+
+class _ParserPt(argparse.ArgumentParser):
+    """ArgumentParser com as mensagens de erro de uso em português."""
+
+    def error(self, message: str):
+        for ingles, portugues in _ERROS_ARGPARSE.items():
+            if message.startswith(ingles):
+                message = portugues + message[len(ingles):]
+                break
+        self.print_usage(sys.stderr)
+        self.exit(2, f"Erro: {message}\nUse --help para ver as opções.\n")
+
+
+def _criar_parser() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog="python src/main.py",
+        description="Gera a ata de uma reunião a partir da transcrição em .txt.",
+        formatter_class=_FormatadorPt,
+        add_help=False,  # o -h/--help padrão vem com o texto em inglês
+    )
+    # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
+    parser._positionals.title = "Argumentos"
+    parser._optionals.title = "Opções"
+    parser.add_argument("transcricao", help="caminho da transcrição em .txt (UTF-8)")
+    parser.add_argument(
+        "--html",
+        action="store_true",
+        help="além de imprimir a ata, salva uma versão em HTML na pasta output/",
+    )
+    parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+    return parser
+
+
 def main() -> int:
     _preparar_terminal()
 
-    if len(sys.argv) != 2:
-        print("Uso: python src/main.py <caminho-da-transcricao.txt>", file=sys.stderr)
-        return 2
+    args = _criar_parser().parse_args()
 
-    caminho = Path(sys.argv[1])
+    caminho = Path(args.transcricao)
     if not caminho.is_file():
         print(f"Arquivo não encontrado: {caminho}", file=sys.stderr)
         return 2
@@ -107,6 +154,15 @@ def main() -> int:
         return 1
 
     imprimir_ata(ata)
+
+    if args.html:
+        try:
+            arquivo_html = salvar_html(ata, caminho.name)
+        except OSError as erro:
+            print(f"\n❌  Não foi possível salvar o HTML da ata: {erro}", file=sys.stderr)
+            return 1
+        print(f"📄  HTML salvo em {arquivo_html}")
+
     return 0
 
 
