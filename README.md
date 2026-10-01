@@ -79,16 +79,36 @@ copy .env.example .env
 ### Limites do plano gratuito do Gemini
 
 O plano gratuito permite cerca de **20 requisições por dia por modelo**.
-Quando a cota acaba, o agente avisa na hora (sem tentar de novo). Como a cota
-é por modelo, basta trocar o modelo no `.env` para continuar:
+Como a cota é por modelo, o agente **troca de modelo sozinho** em vez de
+parar. A ordem é:
+
+1. `gemini-3.8-flash` (padrão, ou o que estiver em `GEMINI_MODEL` no `.env`)
+2. `gemini-3.6-flash`
+3. `gemini-3.5-flash`
+4. `gemini-3.5-flash-lite`
+5. `gemini-3-flash-preview`
+
+A troca acontece em dois casos:
+
+- **Cota diária esgotada:** passa para o próximo modelo na hora, sem gastar
+  tentativas (esperar não resolve).
+- **Instabilidade persistente:** em erros temporários (503 de sobrecarga ou
+  429 de limite por minuto), o agente primeiro tenta de novo no mesmo modelo,
+  até 5 vezes, com espera crescente. Só se o erro continuar depois disso é
+  que ele troca de modelo.
+
+Cada troca é avisada no console (ex: `Cota diária esgotada para
+gemini-3.8-flash. Tentando gemini-3.6-flash...`). O novo modelo recomeça a
+análise, mas recebe as consultas ao histórico que o anterior já tinha feito,
+então não repete essas buscas. Se todos os modelos falharem, o agente lista
+cada um com o motivo. Outros erros (chave inválida, requisição recusada) não
+provocam troca: falham na hora.
+
+Para começar por outro modelo, defina-o no `.env`:
 
 ```
 GEMINI_MODEL=gemini-3.6-flash
 ```
-
-O modelo padrão é `gemini-3.8-flash`. Em erros temporários (503 de sobrecarga
-ou 429 de limite por minuto), o agente tenta de novo automaticamente até 5
-vezes.
 
 ### Guardrails
 

@@ -11,7 +11,7 @@ as adaptam, o que mantém tudo testável sem chamar a API.
 
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from agents import (
     Agent,
@@ -50,9 +50,15 @@ _ROTULOS_CABECALHO = {
 
 @dataclass
 class ContextoAnalise:
-    """Contexto da execução: o texto original, para o guardrail de saída."""
+    """Contexto da execução, compartilhado entre os modelos tentados.
+
+    `transcricao` é o texto original, para o guardrail de saída.
+    `consultas_historico` guarda termo → resultado de cada busca já feita,
+    para um modelo de fallback não repetir as consultas do anterior.
+    """
 
     transcricao: str
+    consultas_historico: dict[str, str] = field(default_factory=dict)
 
 
 def verificar_transcricao(texto: str) -> str | None:

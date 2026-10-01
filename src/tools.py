@@ -2,9 +2,10 @@
 
 import sys
 
-from agents import function_tool
+from agents import RunContextWrapper, function_tool
 
 from database import buscar_atas_por_palavra_chave
+from guardrails import ContextoAnalise
 
 # Limita o texto devolvido ao modelo: só as reuniões mais recentes.
 MAX_REUNIOES = 3
@@ -52,7 +53,7 @@ def _buscar_reuniao_anterior(termo: str) -> str:
 
 
 @function_tool
-def buscar_reuniao_anterior(termo: str) -> str:
+def buscar_reuniao_anterior(ctx: RunContextWrapper[ContextoAnalise], termo: str) -> str:
     """Busca no histórico reuniões anteriores que mencionam um termo.
 
     Use para dar contexto a assuntos recorrentes: projetos, releases,
@@ -63,4 +64,9 @@ def buscar_reuniao_anterior(termo: str) -> str:
         termo: Palavra-chave ou expressão curta a buscar (ex: "release 2.4",
             "migração de autenticação", "cliente Vega").
     """
-    return _buscar_reuniao_anterior(termo)
+    # Guarda o resultado no contexto: se o modelo for trocado no meio da
+    # análise, o próximo recebe o que já foi consultado (ver agent.py).
+    consultas = ctx.context.consultas_historico
+    if termo not in consultas:
+        consultas[termo] = _buscar_reuniao_anterior(termo)
+    return consultas[termo]
