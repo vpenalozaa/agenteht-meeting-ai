@@ -70,6 +70,19 @@ copy .env.example .env
    Exemplos incluídos: `reuniao_exemplo.txt`, `reuniao_confusa.txt` e
    `reuniao_sem_tarefas.txt`.
 
+   Para também gerar a ata em **HTML**, acrescente `--html`:
+
+   ```powershell
+   python src/main.py samples/reuniao_exemplo.txt --html
+   ```
+
+   A ata é impressa no terminal como sempre e, além disso, salva em
+   `output/` (pasta criada na primeira vez e fora do controle de versão),
+   num arquivo com o nome da transcrição e a data e hora da geração, por
+   exemplo `output/ata_reuniao_exemplo_20260930_1432.html`. O arquivo é
+   autocontido (CSS embutido), então pode ser aberto no navegador ou
+   enviado por e-mail. `python src/main.py --help` lista as opções.
+
 4. **Rode os testes**:
 
    ```powershell
