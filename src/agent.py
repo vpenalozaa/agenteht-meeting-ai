@@ -7,6 +7,9 @@ pode consultar o histórico com a tool `buscar_reuniao_anterior` e devolve
 uma `Ata` validada pelo próprio SDK (`output_type=Ata`). Dois guardrails
 (src/guardrails.py) barram textos que não são reunião antes de qualquer
 chamada ao modelo e anulam (com aviso) responsáveis ausentes da transcrição.
+Se um modelo fica sem cota diária ou segue instável depois dos retries, o
+agente passa para o próximo da lista de fallback, levando junto as consultas
+ao histórico já feitas.
 """
 
 import math
@@ -27,6 +30,7 @@ from agents import (
     OpenAIChatCompletionsModel,
     RetryDecision,
     RetryPolicyContext,
+    RunResult,
     Runner,
     set_tracing_disabled,
 )
@@ -40,11 +44,20 @@ from guardrails import (
 )
 from models import Ata
 from prompt import SYSTEM_PROMPT
-from storage import salvar_ata
+from database import salvar_ata
 from tools import buscar_reuniao_anterior
 
 # Modelo padrão; pode ser sobrescrito no .env com GEMINI_MODEL.
 MODELO_PADRAO = "gemini-3.8-flash"
+# Tentados em ordem depois do modelo principal, quando ele fica sem cota
+# diária ou segue indisponível após todas as tentativas de retry. A cota do
+# plano gratuito é por modelo, então trocar de modelo costuma resolver.
+MODELOS_FALLBACK = [
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+]
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 # Retry para erros transitórios da API: 503 (sobrecarga) e 429 (rate limit).
@@ -120,19 +133,81 @@ def _politica_retry(contexto: RetryPolicyContext) -> bool | RetryDecision:
     return RetryDecision(retry=True, delay=espera)
 
 
-def _criar_agente() -> Agent[ContextoAnalise]:
+def _modelos_a_tentar() -> list[str]:
+    """GEMINI_MODEL (ou o padrão) primeiro, depois os fallbacks, sem repetir."""
+    principal = os.getenv("GEMINI_MODEL", "").strip() or MODELO_PADRAO
+    return list(dict.fromkeys([principal, *MODELOS_FALLBACK]))
+
+
+def _motivo_troca_de_modelo(erro: openai.APIStatusError) -> str | None:
+    """Por que vale tentar o próximo modelo, ou None se trocar não ajuda.
+
+    Chega aqui só o erro final: 503 e 429 por minuto já passaram por todas
+    as tentativas da política de retry no mesmo modelo.
+    """
+    if _cota_diaria_esgotada(erro):
+        return "cota diária esgotada"
+    if erro.status_code in CODIGOS_TRANSITORIOS:
+        return f"erro {erro.status_code} persistente após {MAX_TENTATIVAS} tentativas"
+    return None
+
+
+def _erro_todos_os_modelos(falhas: list[tuple[str, str]]) -> AgenteError:
+    if all(motivo == "cota diária esgotada" for _, motivo in falhas):
+        cabecalho = "Cota diária do Gemini esgotada em todos os modelos tentados:"
+    else:
+        cabecalho = "Nenhum modelo do Gemini conseguiu gerar a ata. Modelos tentados:"
+    linhas = [f"   • {modelo}: {motivo}" for modelo, motivo in falhas]
+    return AgenteError(
+        "\n".join(
+            [
+                cabecalho,
+                *linhas,
+                "   A cota diária renova à meia-noite no horário do Pacífico. Tente "
+                "mais tarde ou defina outro modelo em GEMINI_MODEL no .env.",
+            ]
+        )
+    )
+
+
+def _instrucoes(consultas_historico: dict[str, str]) -> str:
+    """SYSTEM_PROMPT mais as buscas no histórico já feitas por um modelo anterior.
+
+    Na troca de modelo a execução recomeça do zero, sem a conversa do modelo
+    que falhou. Entregar os resultados já obtidos evita que o novo modelo
+    gaste chamadas repetindo as mesmas buscas.
+    """
+    if not consultas_historico:
+        return SYSTEM_PROMPT
+    blocos = [
+        f'Busca por "{termo}":\n{resultado}'
+        for termo, resultado in consultas_historico.items()
+    ]
+    return "\n\n".join(
+        [
+            SYSTEM_PROMPT.rstrip(),
+            "CONSULTAS AO HISTÓRICO JÁ FEITAS NESTA ANÁLISE:",
+            "Os resultados abaixo já foram obtidos com `buscar_reuniao_anterior`. "
+            "Use-os como contexto e não repita essas buscas.",
+            *blocos,
+        ]
+    )
+
+
+def _criar_agente(
+    api_key: str, modelo: str, consultas_historico: dict[str, str]
+) -> Agent[ContextoAnalise]:
     client = openai.AsyncOpenAI(
-        api_key=_carregar_api_key(),
+        api_key=api_key,
         base_url=GEMINI_BASE_URL,
         max_retries=0,  # quem decide o retry é a política acima
     )
     return Agent(
         name="Analista de Reuniões",
-        instructions=SYSTEM_PROMPT,
-        model=OpenAIChatCompletionsModel(
-            model=os.getenv("GEMINI_MODEL", MODELO_PADRAO),
-            openai_client=client,
-        ),
+        # Fixadas na criação: só entram as consultas de modelos anteriores, não
+        # as que este modelo fizer (essas ele já vê na própria conversa).
+        instructions=_instrucoes(consultas_historico),
+        model=OpenAIChatCompletionsModel(model=modelo, openai_client=client),
         model_settings=ModelSettings(
             retry=ModelRetrySettings(
                 max_retries=MAX_TENTATIVAS - 1, policy=_politica_retry
@@ -145,35 +220,26 @@ def _criar_agente() -> Agent[ContextoAnalise]:
     )
 
 
-def _erro_api(erro: openai.APIStatusError) -> AgenteError:
-    modelo = os.getenv("GEMINI_MODEL", MODELO_PADRAO)
-    if _cota_diaria_esgotada(erro):
-        return AgenteError(
-            f"Cota diária do Gemini esgotada para o modelo {modelo}. "
-            "Tente novamente amanhã ou defina outro modelo em GEMINI_MODEL no .env."
-        )
-    return AgenteError(f"Falha na chamada à API do Gemini: {erro}")
+def _executar(api_key: str, modelo: str, contexto: ContextoAnalise) -> RunResult:
+    """Roda o agente com um modelo.
 
-
-def analisar_reuniao(transcricao: str, arquivo_origem: str = "<sem arquivo>") -> Ata:
-    """Analisa a transcrição de uma reunião, salva no histórico e devolve a ata.
-
-    `arquivo_origem` só identifica a ata no histórico local.
+    Erros que justificam trocar de modelo sobem como `openai.APIStatusError`;
+    os demais viram `AgenteError`.
     """
-    transcricao = transcricao.strip()
-
     try:
-        resultado = Runner.run_sync(
-            _criar_agente(),
-            transcricao,
-            context=ContextoAnalise(transcricao=transcricao),
+        return Runner.run_sync(
+            _criar_agente(api_key, modelo, dict(contexto.consultas_historico)),
+            contexto.transcricao,
+            context=contexto,
             max_turns=MAX_TURNOS,
         )
     except InputGuardrailTripwireTriggered as erro:
         motivo = erro.guardrail_result.output.output_info
         raise AgenteError(f"{MENSAGEM_ENTRADA_INVALIDA}\n   Motivo: {motivo}") from erro
     except openai.APIStatusError as erro:
-        raise _erro_api(erro) from erro
+        if _motivo_troca_de_modelo(erro):
+            raise
+        raise AgenteError(f"Falha na chamada à API do Gemini ({modelo}): {erro}") from erro
     except openai.APIConnectionError as erro:
         raise AgenteError(f"Não foi possível conectar à API do Gemini: {erro}") from erro
     except ModelBehaviorError as erro:
@@ -187,6 +253,40 @@ def analisar_reuniao(transcricao: str, arquivo_origem: str = "<sem arquivo>") ->
         ) from erro
     except AgentsException as erro:
         raise AgenteError(f"Falha na execução do agente: {erro}") from erro
+
+
+def analisar_reuniao(transcricao: str, arquivo_origem: str = "<sem arquivo>") -> Ata:
+    """Analisa a transcrição de uma reunião, salva no histórico e devolve a ata.
+
+    Tenta os modelos em ordem (GEMINI_MODEL, depois MODELOS_FALLBACK) e só
+    passa para o próximo quando o atual está sem cota diária ou continua
+    indisponível depois de todos os retries. O novo modelo recomeça a análise,
+    mas recebe as buscas no histórico que o anterior já fez. `arquivo_origem`
+    só identifica a ata no histórico local.
+    """
+    api_key = _carregar_api_key()
+    modelos = _modelos_a_tentar()
+    # Um contexto só para todos os modelos: carrega as consultas ao histórico.
+    contexto = ContextoAnalise(transcricao=transcricao.strip())
+    falhas: list[tuple[str, str]] = []
+
+    for indice, modelo in enumerate(modelos):
+        try:
+            resultado = _executar(api_key, modelo, contexto)
+            break
+        except openai.APIStatusError as erro:
+            motivo = _motivo_troca_de_modelo(erro)
+            falhas.append((modelo, motivo))
+            ultimo_erro = erro
+            if indice + 1 < len(modelos):
+                print(
+                    f"⚠️  {motivo.capitalize()} para {modelo}. "
+                    f"Tentando {modelos[indice + 1]}...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+    else:
+        raise _erro_todos_os_modelos(falhas) from ultimo_erro
 
     ata = resultado.final_output_as(Ata, raise_if_incorrect_type=True)
 

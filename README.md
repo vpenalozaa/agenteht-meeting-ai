@@ -26,6 +26,7 @@ AgenteHT/
 ├── src/            # código principal do agente
 ├── samples/        # transcrições de exemplo para teste
 ├── tests/          # testes automatizados
+├── n8n/            # workflow do n8n que envia a ata por e-mail
 ├── requirements.txt
 ├── .env.example    # modelo de variáveis de ambiente
 └── README.md
@@ -70,25 +71,105 @@ copy .env.example .env
    Exemplos incluídos: `reuniao_exemplo.txt`, `reuniao_confusa.txt` e
    `reuniao_sem_tarefas.txt`.
 
+   Para também gerar a ata em **HTML**, acrescente `--html`:
+
+   ```powershell
+   python src/main.py samples/reuniao_exemplo.txt --html
+   ```
+
+   A ata é impressa no terminal como sempre e, além disso, salva em
+   `output/` (pasta criada na primeira vez e fora do controle de versão),
+   num arquivo com o nome da transcrição e a data e hora da geração, por
+   exemplo `output/ata_reuniao_exemplo_20260930_1432.html`. O arquivo é
+   autocontido (CSS embutido), então pode ser aberto no navegador ou
+   enviado por e-mail. `python src/main.py --help` lista as opções.
+
+   Depois de salvar o HTML, o agente avisa o **n8n** por webhook para o
+   e-mail com a ata ser enviado sozinho; veja [Automação com
+   n8n](#automação-com-n8n). Se o n8n não estiver rodando, aparece só um
+   aviso no terminal: a ata continua salva e o programa termina normalmente.
+
 4. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
    ```
 
+## Automação com n8n
+
+Com a opção `--html`, o agente salva a ata em `output/` e faz um `POST` para
+o webhook do n8n com `{"arquivo": "<nome do arquivo>.html"}`. O workflow lê
+esse arquivo da pasta `/files` e envia o conteúdo por e-mail.
+
+1. **Suba o n8n** com Docker, em segundo plano, com reinício automático e a
+   pasta `output/` do projeto montada em `/files`:
+
+   ```powershell
+   docker run -d --name n8n --restart unless-stopped -p 5678:5678 -v n8n_data:/home/node/.n8n -v C:\agenteHT\output:/files -e N8N_RESTRICT_FILE_ACCESS_TO=/files n8nio/n8n
+   ```
+
+   Ajuste `C:\agenteHT\output` se o projeto estiver em outra pasta. A
+   interface fica em <http://127.0.0.1:5678>.
+
+2. **Importe o workflow**: crie um workflow novo no n8n, abra o menu `⋯` no
+   canto superior direito, escolha **Import from File...** e selecione
+   `n8n/workflow_envio_ata.json`.
+
+3. **Crie a credencial SMTP**: o arquivo exportado só guarda a referência à
+   credencial, não a senha. No nó **Send an Email**, crie uma credencial
+   SMTP do Gmail (host `smtp.gmail.com`, porta `465`, SSL/TLS) usando o seu
+   endereço e uma [senha de app](https://myaccount.google.com/apppasswords),
+   não a senha normal da conta. Aproveite para trocar o remetente e o
+   destinatário do nó pelos seus.
+
+4. **Publique o workflow**: a URL de produção (`/webhook/nova-ata`) só
+   responde com o workflow publicado. Sem isso, existe apenas a URL de teste
+   (`/webhook-test/nova-ata`), que vale por uma execução.
+
+5. **Variável `N8N_WEBHOOK_URL`** (opcional): o agente chama
+   `http://127.0.0.1:5678/webhook/nova-ata` por padrão. Para usar outro
+   endereço, defina no `.env`:
+
+   ```
+   N8N_WEBHOOK_URL=http://127.0.0.1:5678/webhook/nova-ata
+   ```
+
+   O padrão usa `127.0.0.1` porque, no Windows, `localhost` pode demorar a
+   resolver e estourar o timeout de 15 segundos.
+
 ### Limites do plano gratuito do Gemini
 
 O plano gratuito permite cerca de **20 requisições por dia por modelo**.
-Quando a cota acaba, o agente avisa na hora (sem tentar de novo). Como a cota
-é por modelo, basta trocar o modelo no `.env` para continuar:
+Como a cota é por modelo, o agente **troca de modelo sozinho** em vez de
+parar. A ordem é:
+
+1. `gemini-3.8-flash` (padrão, ou o que estiver em `GEMINI_MODEL` no `.env`)
+2. `gemini-3.6-flash`
+3. `gemini-3.5-flash`
+4. `gemini-3.5-flash-lite`
+5. `gemini-3-flash-preview`
+
+A troca acontece em dois casos:
+
+- **Cota diária esgotada:** passa para o próximo modelo na hora, sem gastar
+  tentativas (esperar não resolve).
+- **Instabilidade persistente:** em erros temporários (503 de sobrecarga ou
+  429 de limite por minuto), o agente primeiro tenta de novo no mesmo modelo,
+  até 5 vezes, com espera crescente. Só se o erro continuar depois disso é
+  que ele troca de modelo.
+
+Cada troca é avisada no console (ex: `Cota diária esgotada para
+gemini-3.8-flash. Tentando gemini-3.6-flash...`). O novo modelo recomeça a
+análise, mas recebe as consultas ao histórico que o anterior já tinha feito,
+então não repete essas buscas. Se todos os modelos falharem, o agente lista
+cada um com o motivo. Outros erros (chave inválida, requisição recusada) não
+provocam troca: falham na hora.
+
+Para começar por outro modelo, defina-o no `.env`:
 
 ```
 GEMINI_MODEL=gemini-3.6-flash
 ```
-
-O modelo padrão é `gemini-3.8-flash`. Em erros temporários (503 de sobrecarga
-ou 429 de limite por minuto), o agente tenta de novo automaticamente até 5
-vezes.
 
 ### Guardrails
 
@@ -117,12 +198,14 @@ vezes.
 - ✅ **Fase 2** — Agente de verdade com Agents SDK, ferramentas e guardrails.
   *(concluída)*
   - ✅ Agent com tool de histórico (`buscar_reuniao_anterior`) e histórico
-    local em `data/historico.json`. *(concluída)*
+    local em `data/agenteht.db` (SQLite). *(concluída)*
   - ✅ Guardrails de entrada (é transcrição de reunião?) e de saída
     (responsáveis existem na transcrição?). *(concluída)*
-- **Fase 3** — Automação com n8n, histórico em banco de dados e ata formatada.
+- ✅ **Fase 3** — Automação com n8n, histórico em banco de dados e ata formatada.
+  *(concluída)*
 - **Fase 4** — Integração com Microsoft Teams via Graph API.
 - **Fase 5** — Camada de ação: criar tarefas, consultar SharePoint, follow-ups.
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
 
-> Status atual: **Fase 2 concluída — Agent com tool de histórico e guardrails.**
+> Status atual: **Fase 3 concluída — ata em HTML, histórico em SQLite e envio
+> automático por e-mail via n8n.**

@@ -2,15 +2,31 @@
 
 Uso:
     python src/main.py samples/reuniao_exemplo.txt
+    python src/main.py samples/reuniao_exemplo.txt --html
 """
 
+import argparse
+import os
 import sys
 from pathlib import Path
 
+import requests
+from dotenv import load_dotenv
+
 from agent import AgenteError, analisar_reuniao
+from exportar_html import salvar_html
 from models import Ata
 
 LARGURA = 72
+
+_RAIZ = Path(__file__).resolve().parent.parent
+
+# Webhook do fluxo do n8n que envia a ata por e-mail. O n8n lê o arquivo da
+# sua pasta /files, por isso só o nome do arquivo é enviado. A URL pode ser
+# trocada pela variável N8N_WEBHOOK_URL no .env; o padrão usa 127.0.0.1 porque
+# no Windows "localhost" pode demorar a resolver e estourar o timeout.
+N8N_WEBHOOK_URL_PADRAO = "http://127.0.0.1:5678/webhook/nova-ata"
+N8N_TIMEOUT_SEGUNDOS = 15
 
 
 def _preparar_terminal() -> None:
@@ -76,14 +92,98 @@ def imprimir_ata(ata: Ata) -> None:
     print("═" * LARGURA)
 
 
+# Erros de uso que o argparse escreve em inglês, com a tradução do começo.
+_ERROS_ARGPARSE = {
+    "the following arguments are required: ": "faltam argumentos obrigatórios: ",
+    "unrecognized arguments: ": "argumentos não reconhecidos: ",
+}
+
+
+class _FormatadorPt(argparse.HelpFormatter):
+    """Troca o prefixo "usage:" do argparse por "Uso:"."""
+
+    def add_usage(self, usage, actions, groups, prefix=None):
+        super().add_usage(usage, actions, groups, prefix or "Uso: ")
+
+
+class _ParserPt(argparse.ArgumentParser):
+    """ArgumentParser com as mensagens de erro de uso em português."""
+
+    def error(self, message: str):
+        for ingles, portugues in _ERROS_ARGPARSE.items():
+            if message.startswith(ingles):
+                message = portugues + message[len(ingles):]
+                break
+        self.print_usage(sys.stderr)
+        self.exit(2, f"Erro: {message}\nUse --help para ver as opções.\n")
+
+
+def _criar_parser() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog="python src/main.py",
+        description="Gera a ata de uma reunião a partir da transcrição em .txt.",
+        formatter_class=_FormatadorPt,
+        add_help=False,  # o -h/--help padrão vem com o texto em inglês
+    )
+    # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
+    parser._positionals.title = "Argumentos"
+    parser._optionals.title = "Opções"
+    parser.add_argument("transcricao", help="caminho da transcrição em .txt (UTF-8)")
+    parser.add_argument(
+        "--html",
+        action="store_true",
+        help="além de imprimir a ata, salva uma versão em HTML na pasta output/",
+    )
+    parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+    return parser
+
+
+def _url_do_webhook() -> str:
+    """N8N_WEBHOOK_URL do .env na raiz do projeto, ou o padrão."""
+    load_dotenv(_RAIZ / ".env")
+    return os.getenv("N8N_WEBHOOK_URL", "").strip() or N8N_WEBHOOK_URL_PADRAO
+
+
+def _motivo_da_falha(erro: requests.RequestException, url: str) -> str:
+    # Timeout vem antes: o timeout de conexão também é um ConnectionError.
+    if isinstance(erro, requests.Timeout):
+        return f"o n8n não respondeu em {N8N_TIMEOUT_SEGUNDOS} segundos"
+    if isinstance(erro, requests.ConnectionError):
+        return f"não houve conexão com {url} (o n8n está rodando?)"
+    if isinstance(erro, requests.HTTPError) and erro.response is not None:
+        return f"o n8n respondeu com o erro HTTP {erro.response.status_code}"
+    return str(erro)
+
+
+def notificar_n8n(nome_arquivo: str) -> bool:
+    """Avisa o n8n de que há uma ata nova em HTML; diz se o aviso chegou.
+
+    Uma falha aqui nunca interrompe o programa: a ata já está salva, só o
+    e-mail automático deixa de ser disparado.
+    """
+    url = _url_do_webhook()
+    try:
+        resposta = requests.post(
+            url, json={"arquivo": nome_arquivo}, timeout=N8N_TIMEOUT_SEGUNDOS
+        )
+        resposta.raise_for_status()
+    except requests.RequestException as erro:
+        print(
+            f"⚠️  Não foi possível notificar o n8n: {_motivo_da_falha(erro, url)}. "
+            "A ata foi salva normalmente, mas o e-mail automático não foi disparado.",
+            file=sys.stderr,
+        )
+        return False
+    print("📨  n8n notificado para o envio da ata por e-mail.")
+    return True
+
+
 def main() -> int:
     _preparar_terminal()
 
-    if len(sys.argv) != 2:
-        print("Uso: python src/main.py <caminho-da-transcricao.txt>", file=sys.stderr)
-        return 2
+    args = _criar_parser().parse_args()
 
-    caminho = Path(sys.argv[1])
+    caminho = Path(args.transcricao)
     if not caminho.is_file():
         print(f"Arquivo não encontrado: {caminho}", file=sys.stderr)
         return 2
@@ -107,6 +207,16 @@ def main() -> int:
         return 1
 
     imprimir_ata(ata)
+
+    if args.html:
+        try:
+            arquivo_html = salvar_html(ata, caminho.name)
+        except OSError as erro:
+            print(f"\n❌  Não foi possível salvar o HTML da ata: {erro}", file=sys.stderr)
+            return 1
+        print(f"📄  HTML salvo em {arquivo_html}")
+        notificar_n8n(arquivo_html.name)
+
     return 0
 
 

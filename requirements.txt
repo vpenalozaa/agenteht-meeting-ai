@@ -1,4 +1,5 @@
 openai-agents
 pydantic
 python-dotenv
+requests
 pytest

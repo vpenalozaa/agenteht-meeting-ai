@@ -49,5 +49,6 @@ desktop.ini
 output/
 *.log
 
-# Histórico local de atas (Fase 2; migra para banco na Fase 3)
+# Histórico local de atas: JSON da Fase 2 e banco SQLite da Fase 3
 data/
+data/*.db
