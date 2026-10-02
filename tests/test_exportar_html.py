@@ -6,8 +6,24 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+import pytest  # noqa: E402
+
+import exportar_html  # noqa: E402
 from exportar_html import gerar_html, salvar_html  # noqa: E402
 from models import Ata, Decisao, PerguntaAberta, Risco, Tarefa  # noqa: E402
+
+# Bytes quaisquer no lugar do PNG: o teste só confere se eles são embutidos.
+_LOGO_FALSA = b"\x89PNG\r\n\x1a\nlogo de teste"
+_LOGO_FALSA_B64 = "iVBORw0KGgpsb2dvIGRlIHRlc3Rl"
+
+
+@pytest.fixture(autouse=True)
+def logo(tmp_path, monkeypatch):
+    """Aponta a logo para um arquivo de teste, sem depender de assets/logo.png."""
+    caminho = tmp_path / "logo.png"
+    caminho.write_bytes(_LOGO_FALSA)
+    monkeypatch.setattr(exportar_html, "LOGO_PATH", caminho)
+    return caminho
 
 
 def _ata_completa() -> Ata:
@@ -34,8 +50,10 @@ def test_ata_completa_gera_todas_as_secoes():
     html = gerar_html(_ata_completa(), "reuniao_exemplo.txt")
 
     assert html.startswith("<!DOCTYPE html>")
-    assert "Ata de Reunião" in html
-    assert "<h1>Planejamento de sprint</h1>" in html
+    assert '<p class="marca">NovaSec IA</p>' in html
+    assert "<h1>Ata de Reunião</h1>" in html
+    assert '<p class="tipo">Planejamento de sprint</p>' in html
+    assert "<footer>Gerado automaticamente por NovaSec IA</footer>" in html
     assert "16/09/2026" in html
     assert "reuniao_exemplo.txt" in html
     for titulo in ("Resumo", "Decisões", "Tarefas", "Riscos", "Perguntas em Aberto"):
@@ -55,7 +73,27 @@ def test_html_e_autocontido():
     html = gerar_html(_ata_completa(), "reuniao_exemplo.txt")
 
     assert "<style>" in html
-    assert not re.search(r"<link|<script|<img|https?://|@import|url\(", html)
+    assert not re.search(r"<link|<script|https?://|@import|url\(", html)
+    assert re.findall(r'<img[^>]*src="([^"]*)"', html) == [
+        f"data:image/png;base64,{_LOGO_FALSA_B64}"
+    ]
+
+
+def test_logo_fica_no_cabecalho():
+    html = gerar_html(_ata_completa(), "reuniao_exemplo.txt")
+
+    cabecalho = html[html.index("<header>") : html.index("</header>")]
+    assert '<img class="logo"' in cabecalho
+
+
+def test_sem_arquivo_de_logo_a_pagina_sai_sem_imagem(logo):
+    logo.unlink()
+
+    html = gerar_html(_ata_completa(), "reuniao_exemplo.txt")
+
+    assert "<img" not in html
+    assert '<p class="marca">NovaSec IA</p>' in html
+    assert "<h1>Ata de Reunião</h1>" in html
 
 
 def test_cada_severidade_tem_destaque_proprio():

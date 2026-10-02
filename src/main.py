@@ -6,14 +6,27 @@ Uso:
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
 
 from agent import AgenteError, analisar_reuniao
 from exportar_html import salvar_html
 from models import Ata
 
 LARGURA = 72
+
+_RAIZ = Path(__file__).resolve().parent.parent
+
+# Webhook do fluxo do n8n que envia a ata por e-mail. O n8n lê o arquivo da
+# sua pasta /files, por isso só o nome do arquivo é enviado. A URL pode ser
+# trocada pela variável N8N_WEBHOOK_URL no .env; o padrão usa 127.0.0.1 porque
+# no Windows "localhost" pode demorar a resolver e estourar o timeout.
+N8N_WEBHOOK_URL_PADRAO = "http://127.0.0.1:5678/webhook/nova-ata"
+N8N_TIMEOUT_SEGUNDOS = 15
 
 
 def _preparar_terminal() -> None:
@@ -125,6 +138,46 @@ def _criar_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _url_do_webhook() -> str:
+    """N8N_WEBHOOK_URL do .env na raiz do projeto, ou o padrão."""
+    load_dotenv(_RAIZ / ".env")
+    return os.getenv("N8N_WEBHOOK_URL", "").strip() or N8N_WEBHOOK_URL_PADRAO
+
+
+def _motivo_da_falha(erro: requests.RequestException, url: str) -> str:
+    # Timeout vem antes: o timeout de conexão também é um ConnectionError.
+    if isinstance(erro, requests.Timeout):
+        return f"o n8n não respondeu em {N8N_TIMEOUT_SEGUNDOS} segundos"
+    if isinstance(erro, requests.ConnectionError):
+        return f"não houve conexão com {url} (o n8n está rodando?)"
+    if isinstance(erro, requests.HTTPError) and erro.response is not None:
+        return f"o n8n respondeu com o erro HTTP {erro.response.status_code}"
+    return str(erro)
+
+
+def notificar_n8n(nome_arquivo: str) -> bool:
+    """Avisa o n8n de que há uma ata nova em HTML; diz se o aviso chegou.
+
+    Uma falha aqui nunca interrompe o programa: a ata já está salva, só o
+    e-mail automático deixa de ser disparado.
+    """
+    url = _url_do_webhook()
+    try:
+        resposta = requests.post(
+            url, json={"arquivo": nome_arquivo}, timeout=N8N_TIMEOUT_SEGUNDOS
+        )
+        resposta.raise_for_status()
+    except requests.RequestException as erro:
+        print(
+            f"⚠️  Não foi possível notificar o n8n: {_motivo_da_falha(erro, url)}. "
+            "A ata foi salva normalmente, mas o e-mail automático não foi disparado.",
+            file=sys.stderr,
+        )
+        return False
+    print("📨  n8n notificado para o envio da ata por e-mail.")
+    return True
+
+
 def main() -> int:
     _preparar_terminal()
 
@@ -162,6 +215,7 @@ def main() -> int:
             print(f"\n❌  Não foi possível salvar o HTML da ata: {erro}", file=sys.stderr)
             return 1
         print(f"📄  HTML salvo em {arquivo_html}")
+        notificar_n8n(arquivo_html.name)
 
     return 0
 

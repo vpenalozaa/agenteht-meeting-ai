@@ -1,10 +1,12 @@
 """Exporta a Ata para um arquivo HTML autocontido, pronto para enviar a colegas.
 
-O CSS vai embutido no próprio arquivo: não há fonte, imagem nem script
-externo, então o HTML abre igual em qualquer máquina e pode ser anexado a um
-e-mail. Todo texto vindo da ata é escapado antes de entrar na página.
+O CSS vai embutido no próprio arquivo e a logo entra como base64: não há
+fonte, imagem nem script externo, então o HTML abre igual em qualquer máquina
+e pode ser anexado a um e-mail. Todo texto vindo da ata é escapado antes de
+entrar na página.
 """
 
+import base64
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -12,7 +14,11 @@ from pathlib import Path
 from database import normalizar
 from models import Ata
 
-OUTPUT_DIR = Path(__file__).resolve().parent.parent / "output"
+_RAIZ = Path(__file__).resolve().parent.parent
+OUTPUT_DIR = _RAIZ / "output"
+LOGO_PATH = _RAIZ / "assets" / "logo.png"
+
+MARCA = "NovaSec IA"
 
 SEM_DATA = "Data não identificada"
 SEM_DECISOES = "Nenhuma decisão registrada"
@@ -29,9 +35,9 @@ _CSS = """
 body {
   margin: 0;
   padding: 32px 16px;
-  background: #f3f5f8;
-  color: #1f2933;
-  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+  background: #eef3f9;
+  color: #263241;
+  font-family: "Segoe UI", system-ui, sans-serif;
   font-size: 15px;
   line-height: 1.6;
 }
@@ -39,47 +45,63 @@ body {
   max-width: 820px;
   margin: 0 auto;
   background: #ffffff;
-  border: 1px solid #e1e6ec;
+  border: 1px solid #d8e2ee;
   border-radius: 10px;
   overflow: hidden;
 }
 header {
-  padding: 28px 36px 24px;
-  background: #eef3f9;
-  border-bottom: 1px solid #dbe3ed;
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+  padding: 24px 36px 28px 24px;
+  background: #0b1120;
+  border-bottom: 3px solid #38bdf8;
+  color: #ffffff;
 }
-.rotulo {
-  margin: 0 0 4px;
-  color: #52667a;
-  font-size: 12px;
-  font-weight: 600;
+.logo { flex: 0 0 auto; width: auto; height: 76px; }
+.marca {
+  margin: 0 0 2px;
+  color: #38bdf8;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+h1 { margin: 0; color: #ffffff; font-size: 26px; line-height: 1.25; }
+.tipo { margin: 2px 0 8px; color: #bae6fd; font-size: 16px; }
+.meta { margin: 0; color: #94a9c2; font-size: 13px; }
+.meta span + span::before { content: "·"; margin: 0 8px; }
+section { padding: 24px 36px; border-bottom: 1px solid #e6edf5; }
+section:last-of-type { border-bottom: none; }
+h2 {
+  margin: 0 0 14px;
+  padding-left: 10px;
+  border-left: 3px solid #38bdf8;
+  color: #0284c7;
+  font-size: 14px;
   letter-spacing: 0.08em;
+  line-height: 1.3;
   text-transform: uppercase;
 }
-h1 { margin: 0 0 12px; color: #1b3a57; font-size: 24px; line-height: 1.3; }
-.meta { margin: 0; color: #52667a; font-size: 14px; }
-.meta span + span::before { content: "·"; margin: 0 8px; }
-section { padding: 24px 36px; border-bottom: 1px solid #edf0f4; }
-section:last-of-type { border-bottom: none; }
-h2 { margin: 0 0 12px; color: #1b3a57; font-size: 16px; }
-h2 .qtd { color: #8494a5; font-weight: 400; }
+h2 .qtd { color: #8a9bb0; font-weight: 400; letter-spacing: 0; }
 p { margin: 0; }
 ul { margin: 0; padding-left: 20px; }
 li { margin-bottom: 10px; }
 li:last-child { margin-bottom: 0; }
-.contexto { display: block; color: #61707f; font-size: 14px; }
-.vazio { color: #8494a5; font-style: italic; }
-table { width: 100%; border-collapse: collapse; }
+li::marker { color: #38bdf8; }
+.contexto { display: block; color: #5f7186; font-size: 14px; }
+.vazio { color: #8a9bb0; font-style: italic; }
+table { width: 100%; border-collapse: collapse; border: 1px solid #dbe5f0; }
 th, td { padding: 10px 12px; text-align: left; vertical-align: top; }
 th {
-  background: #f5f7fa;
-  border-bottom: 1px solid #dbe3ed;
-  color: #52667a;
+  background: #0d1526;
+  color: #e0f2fe;
   font-size: 12px;
   letter-spacing: 0.05em;
   text-transform: uppercase;
 }
-td { border-bottom: 1px solid #edf0f4; }
+td { border-bottom: 1px solid #e3eaf3; }
+tbody tr:nth-child(odd) td { background: #f8fafd; }
+tbody tr:nth-child(even) td { background: #eef3f9; }
 tr:last-child td { border-bottom: none; }
 td.curto { white-space: nowrap; }
 .riscos { padding-left: 0; list-style: none; }
@@ -99,19 +121,39 @@ td.curto { white-space: nowrap; }
 .severidade.alta { background: #fbe4e4; color: #a12b2b; }
 .severidade.media { background: #fdf0d5; color: #8a5a00; }
 .severidade.baixa { background: #e1f3e6; color: #24693d; }
-footer { padding: 14px 36px; background: #fafbfc; color: #8494a5; font-size: 12px; }
+footer {
+  padding: 14px 36px;
+  background: #f6f9fc;
+  border-top: 1px solid #e6edf5;
+  color: #8a9bb0;
+  font-size: 12px;
+  text-align: center;
+}
 @media (max-width: 600px) {
   body { padding: 0; }
   .ata { border: none; border-radius: 0; }
   header, section, footer { padding-left: 18px; padding-right: 18px; }
+  header { gap: 14px; }
+  .logo { height: 56px; }
   td.curto { white-space: normal; }
 }
 @media print {
   body { padding: 0; background: #ffffff; }
   .ata { max-width: none; border: none; }
+  header, th, td, .severidade { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   section { break-inside: avoid; }
 }
 """
+
+
+def _logo() -> str:
+    """Tag <img> com a logo embutida em base64, ou "" se o arquivo não puder ser lido."""
+    try:
+        dados = LOGO_PATH.read_bytes()
+    except OSError:
+        return ""
+    codificada = base64.b64encode(dados).decode("ascii")
+    return f'<img class="logo" src="data:image/png;base64,{codificada}" alt="" height="76">'
 
 
 def _ou_traco(valor: str | None) -> str:
@@ -185,6 +227,7 @@ def gerar_html(ata: Ata, nome_arquivo_origem: str) -> str:
     tipo = escape(ata.tipo_reuniao)
     data = escape(ata.data_reuniao) if ata.data_reuniao else SEM_DATA
     origem = escape(nome_arquivo_origem)
+    logo = _logo()
     secoes = [
         _secao("Resumo", f"<p>{escape(ata.resumo)}</p>"),
         _secao("Decisões", _decisoes(ata), len(ata.decisoes)),
@@ -205,12 +248,16 @@ def gerar_html(ata: Ata, nome_arquivo_origem: str) -> str:
             "<body>",
             '<main class="ata">',
             "<header>",
-            '<p class="rotulo">Ata de Reunião</p>',
-            f"<h1>{tipo}</h1>",
+            *([logo] if logo else []),
+            "<div>",
+            f'<p class="marca">{MARCA}</p>',
+            "<h1>Ata de Reunião</h1>",
+            f'<p class="tipo">{tipo}</p>',
             f'<p class="meta"><span>{data}</span><span>Origem: {origem}</span></p>',
+            "</div>",
             "</header>",
             *secoes,
-            "<footer>Ata gerada automaticamente pelo AgenteHT a partir da transcrição.</footer>",
+            f"<footer>Gerado automaticamente por {MARCA}</footer>",
             "</main>",
             "</body>",
             "</html>",

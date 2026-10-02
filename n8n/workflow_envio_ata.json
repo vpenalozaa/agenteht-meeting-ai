@@ -1,0 +1,118 @@
+{
+  "name": "agente ht",
+  "nodes": [
+    {
+      "parameters": {
+        "fileSelector": "=/files/{{ $json.body.arquivo }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        0
+      ],
+      "id": "4f0b84ae-d59c-4376-ab9a-8ab1791086e1",
+      "name": "Read/Write Files from Disk"
+    },
+    {
+      "parameters": {
+        "fromEmail": "voce@exemplo.com",
+        "toEmail": "voce@exemplo.com",
+        "subject": "Ata de Reunião - Teste AgenteHT",
+        "html": "={{ $('Extract from File').item.json.data }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        896,
+        0
+      ],
+      "id": "6948093d-fc62-4cb2-9fd8-5788ad0f639e",
+      "name": "Send an Email",
+      "webhookId": "adbef854-1e96-4182-af87-a9526e969ab1",
+      "credentials": {
+        "smtp": {
+          "id": "tG34qXIL8FDIr2wR",
+          "name": "SMTP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "text",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        672,
+        0
+      ],
+      "id": "3d64ca4b-f273-41af-9265-6725795d3f74",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nova-ata",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        0
+      ],
+      "id": "da030040-c0ed-4786-8c47-694b2d848f51",
+      "name": "Webhook",
+      "webhookId": "d6f417d2-c1ab-4022-a09c-c171d7b8b985"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Read/Write Files from Disk": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Send an Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Read/Write Files from Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
