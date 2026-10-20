@@ -47,6 +47,17 @@ desktop.ini
 
 # Saídas geradas pelo agente
 output/
+transcricoes/
+
+# Gravações de teste (vídeo e áudio) em samples/
+samples/**/*.mp4
+samples/**/*.mov
+samples/**/*.mkv
+samples/**/*.webm
+samples/**/*.mp3
+samples/**/*.wav
+samples/**/*.m4a
+samples/**/*.ogg
 *.log
 
 # Histórico local de atas: JSON da Fase 2 e banco SQLite da Fase 3

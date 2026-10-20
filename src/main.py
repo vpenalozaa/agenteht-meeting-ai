@@ -1,8 +1,11 @@
-"""CLI do AgenteHT: gera a ata de uma reunião a partir de um arquivo .txt.
+"""CLI do AgenteHT: gera a ata de uma reunião a partir da transcrição em .txt
+ou da própria gravação (vídeo ou áudio), que é transcrita antes da análise.
 
 Uso:
     python src/main.py samples/reuniao_exemplo.txt
     python src/main.py samples/reuniao_exemplo.txt --html
+    python src/main.py samples/reuniao.mp4 --html
+    python src/main.py samples/reuniao.mp4 --retranscrever
 """
 
 import argparse
@@ -16,6 +19,7 @@ from dotenv import load_dotenv
 from agent import AgenteError, analisar_reuniao
 from exportar_html import salvar_html
 from models import Ata
+from transcricao import obter_transcricao
 
 LARGURA = 72
 
@@ -121,18 +125,32 @@ class _ParserPt(argparse.ArgumentParser):
 def _criar_parser() -> argparse.ArgumentParser:
     parser = _ParserPt(
         prog="python src/main.py",
-        description="Gera a ata de uma reunião a partir da transcrição em .txt.",
+        description=(
+            "Gera a ata de uma reunião a partir da transcrição em .txt "
+            "ou da gravação em vídeo ou áudio."
+        ),
         formatter_class=_FormatadorPt,
         add_help=False,  # o -h/--help padrão vem com o texto em inglês
     )
     # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
     parser._positionals.title = "Argumentos"
     parser._optionals.title = "Opções"
-    parser.add_argument("transcricao", help="caminho da transcrição em .txt (UTF-8)")
+    parser.add_argument(
+        "transcricao",
+        help=(
+            "caminho da transcrição em .txt (UTF-8) ou da gravação da reunião "
+            "(vídeo .mp4, .mov, .mkv, .webm ou áudio .mp3, .wav, .m4a, .ogg)"
+        ),
+    )
     parser.add_argument(
         "--html",
         action="store_true",
         help="além de imprimir a ata, salva uma versão em HTML na pasta output/",
+    )
+    parser.add_argument(
+        "--retranscrever",
+        action="store_true",
+        help="transcreve a gravação de novo, mesmo que já exista uma transcrição salva",
     )
     parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
     return parser
@@ -188,15 +206,23 @@ def main() -> int:
         print(f"Arquivo não encontrado: {caminho}", file=sys.stderr)
         return 2
 
-    try:
-        transcricao = caminho.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        print(
-            f"Não foi possível ler {caminho} como UTF-8. "
-            "Salve a transcrição em UTF-8 e tente de novo.",
-            file=sys.stderr,
-        )
-        return 2
+    if caminho.suffix.lower() == ".txt":
+        try:
+            transcricao = caminho.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            print(
+                f"Não foi possível ler {caminho} como UTF-8. "
+                "Salve a transcrição em UTF-8 e tente de novo.",
+                file=sys.stderr,
+            )
+            return 2
+    else:
+        # Gravação da reunião: transcreve (ou reaproveita a transcrição salva).
+        try:
+            transcricao = obter_transcricao(caminho, retranscrever=args.retranscrever)
+        except AgenteError as erro:
+            print(f"\n❌  {erro}", file=sys.stderr)
+            return 1
 
     print(f"🤖  Analisando {caminho.name}...", flush=True)
 
