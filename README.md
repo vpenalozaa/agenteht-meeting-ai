@@ -1,6 +1,7 @@
 # AgenteHT
 
-Agente de IA que recebe a transcrição de uma reunião, analisa o conteúdo e
+Agente de IA que recebe a transcrição de uma reunião (ou a própria gravação
+em vídeo ou áudio, que ele transcreve sozinho), analisa o conteúdo e
 devolve uma **ata estruturada**: resumo, decisões tomadas, tarefas com
 responsáveis e prazos, riscos identificados e perguntas em aberto.
 
@@ -15,6 +16,7 @@ sistemas (e-mail, Teams, banco de dados, gestores de tarefas).
 | Linguagem | Python 3.12 |
 | Framework de agente | OpenAI Agents SDK (`openai-agents`) |
 | LLM | Gemini, via endpoint compatível com a API da OpenAI |
+| Transcrição de gravações | SDK `google-genai` (Files API) + ffmpeg do `imageio-ffmpeg` |
 | Validação de dados | Pydantic |
 | Configuração | python-dotenv |
 | Testes | pytest |
@@ -27,6 +29,7 @@ AgenteHT/
 ├── samples/        # transcrições de exemplo para teste
 ├── tests/          # testes automatizados
 ├── n8n/            # workflow do n8n que envia a ata por e-mail
+├── transcricoes/   # transcrições geradas das gravações (fora do controle de versão)
 ├── requirements.txt
 ├── .env.example    # modelo de variáveis de ambiente
 └── README.md
@@ -89,11 +92,54 @@ copy .env.example .env
    n8n](#automação-com-n8n). Se o n8n não estiver rodando, aparece só um
    aviso no terminal: a ata continua salva e o programa termina normalmente.
 
-4. **Rode os testes**:
+4. **Ou passe a gravação da reunião** no lugar do `.txt`: o agente
+   transcreve e segue o mesmo fluxo (análise, histórico, `--html` e aviso
+   ao n8n):
+
+   ```powershell
+   python src/main.py samples/reuniao.mp4 --html
+   ```
+
+   Formatos aceitos: vídeo (`.mp4`, `.mov`, `.mkv`, `.webm`) e áudio
+   (`.mp3`, `.wav`, `.m4a`, `.ogg`). Veja [Transcrição de
+   gravações](#transcrição-de-gravações).
+
+5. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
    ```
+
+## Transcrição de gravações
+
+Quando a entrada é um vídeo ou um áudio, o agente transcreve antes de
+analisar:
+
+1. **Extrai o áudio** (só para vídeo): o ffmpeg que vem com o pacote
+   `imageio-ffmpeg` gera um mp3 mono leve numa pasta temporária, apagada no
+   final mesmo se algo der errado. Não é preciso instalar o ffmpeg à parte.
+   Só o áudio é enviado porque vídeo consome muito mais cota do Gemini.
+2. **Transcreve com o Gemini**: o áudio é enviado pela Files API (SDK
+   `google-genai`) e apagado dos servidores do Gemini ao final. A
+   transcrição vem no formato `Nome: fala`, uma fala por linha. Quem tem o
+   nome dito na conversa aparece com o nome; os demais viram
+   `Participante 1`, `Participante 2` etc.
+3. **Salva a transcrição** em `transcricoes/<nome da gravação>.txt` (pasta
+   fora do controle de versão) e segue para a análise.
+
+Se já existir uma transcrição salva para a mesma gravação, ela é
+reutilizada, sem gastar cota. Para transcrever de novo, use
+`--retranscrever`:
+
+```powershell
+python src/main.py samples/reuniao.mp4 --retranscrever
+```
+
+A transcrição salva é um `.txt` comum: dá para corrigir um nome à mão e
+rodar o agente de novo com a mesma gravação. A transcrição usa a mesma lista
+de modelos, os mesmos retries e a mesma troca de modelo descritos em
+[Limites do plano gratuito do Gemini](#limites-do-plano-gratuito-do-gemini),
+e conta como uma requisição a mais na cota do dia.
 
 ## Automação com n8n
 
@@ -203,9 +249,11 @@ GEMINI_MODEL=gemini-3.6-flash
     (responsáveis existem na transcrição?). *(concluída)*
 - ✅ **Fase 3** — Automação com n8n, histórico em banco de dados e ata formatada.
   *(concluída)*
+- ✅ **Fase 3.5** — Transcrição automática da gravação da reunião (vídeo ou
+  áudio). *(concluída)*
 - **Fase 4** — Integração com Microsoft Teams via Graph API.
 - **Fase 5** — Camada de ação: criar tarefas, consultar SharePoint, follow-ups.
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
 
-> Status atual: **Fase 3 concluída — ata em HTML, histórico em SQLite e envio
-> automático por e-mail via n8n.**
+> Status atual: **Fase 3.5 concluída — transcrição automática de vídeo e áudio,
+> ata em HTML, histórico em SQLite e envio automático por e-mail via n8n.**

@@ -116,7 +116,7 @@ def api(monkeypatch):
 
     monkeypatch.setattr(OpenAIChatCompletionsModel, "get_response", get_response)
     monkeypatch.setattr(tools, "buscar_atas_por_palavra_chave", buscar_atas)
-    monkeypatch.setattr(agent, "_carregar_api_key", lambda: "chave-de-teste")
+    monkeypatch.setattr(agent, "carregar_api_key", lambda: "chave-de-teste")
     monkeypatch.setattr(agent, "salvar_ata", lambda ata, origem: None)
     monkeypatch.setattr(agent, "ESPERA_INICIAL_S", 0)  # retries sem espera real
     monkeypatch.delenv("GEMINI_MODEL", raising=False)

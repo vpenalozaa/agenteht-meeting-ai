@@ -16,6 +16,7 @@ import math
 import os
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import openai
@@ -78,7 +79,7 @@ class AgenteError(RuntimeError):
     """Erro previsível do agente, com mensagem pronta para o usuário final."""
 
 
-def _carregar_api_key() -> str:
+def carregar_api_key() -> str:
     """Lê a GEMINI_API_KEY do .env na raiz do projeto."""
     load_dotenv(_RAIZ / ".env")
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -97,9 +98,15 @@ def _texto_erro(erro: BaseException) -> str:
     return f"{erro} {getattr(erro, 'body', '')}"
 
 
+def _codigo_http(erro: BaseException) -> int | None:
+    """Status HTTP do erro: `status_code` no SDK da OpenAI, `code` no google-genai."""
+    codigo = getattr(erro, "status_code", None) or getattr(erro, "code", None)
+    return codigo if isinstance(codigo, int) else None
+
+
 def _cota_diaria_esgotada(erro: BaseException) -> bool:
     """True se o 429 for de cota diária — esperar minutos não resolve."""
-    return getattr(erro, "status_code", None) == 429 and "PerDay" in _texto_erro(erro)
+    return _codigo_http(erro) == 429 and "PerDay" in _texto_erro(erro)
 
 
 def _retry_delay(erro: BaseException) -> int | None:
@@ -108,28 +115,38 @@ def _retry_delay(erro: BaseException) -> int | None:
     return math.ceil(float(achado.group(1))) if achado else None
 
 
-def _politica_retry(contexto: RetryPolicyContext) -> bool | RetryDecision:
-    """Decide, a cada falha de chamada ao modelo, se vale tentar de novo.
+def espera_para_repetir(
+    erro: BaseException, codigo: int | None, tentativa: int, sugerida: float | None = None
+) -> float | None:
+    """Segundos a aguardar antes de repetir a chamada, ou None se não vale repetir.
 
     Só sobrecarga (503) e limite por minuto (429) passam com o tempo; cota
-    diária e 400/401/403/404 falham na hora.
+    diária e 400/401/403/404 falham na hora. `sugerida` é a espera pedida
+    pela API no cabeçalho da resposta, quando houver.
     """
-    erro = contexto.error
-    codigo = contexto.normalized.status_code
     if codigo not in CODIGOS_TRANSITORIOS or _cota_diaria_esgotada(erro):
-        return False
+        return None
     # Prefere a espera sugerida pela API; senão, backoff exponencial.
-    espera = (
-        _retry_delay(erro)
-        or contexto.normalized.retry_after
-        or ESPERA_INICIAL_S * 2 ** (contexto.attempt - 1)
-    )
+    espera = _retry_delay(erro) or sugerida or ESPERA_INICIAL_S * 2 ** (tentativa - 1)
     print(
-        f"⏳  Erro {codigo} na tentativa {contexto.attempt}/{MAX_TENTATIVAS}. "
-        f"Tentativa {contexto.attempt + 1}/{MAX_TENTATIVAS}, aguardando {espera}s...",
+        f"⏳  Erro {codigo} na tentativa {tentativa}/{MAX_TENTATIVAS}. "
+        f"Tentativa {tentativa + 1}/{MAX_TENTATIVAS}, aguardando {espera}s...",
         file=sys.stderr,
         flush=True,
     )
+    return espera
+
+
+def _politica_retry(contexto: RetryPolicyContext) -> bool | RetryDecision:
+    """Decide, a cada falha de chamada ao modelo, se vale tentar de novo."""
+    espera = espera_para_repetir(
+        contexto.error,
+        contexto.normalized.status_code,
+        contexto.attempt,
+        contexto.normalized.retry_after,
+    )
+    if espera is None:
+        return False
     return RetryDecision(retry=True, delay=espera)
 
 
@@ -139,24 +156,25 @@ def _modelos_a_tentar() -> list[str]:
     return list(dict.fromkeys([principal, *MODELOS_FALLBACK]))
 
 
-def _motivo_troca_de_modelo(erro: openai.APIStatusError) -> str | None:
+def _motivo_troca_de_modelo(erro: BaseException) -> str | None:
     """Por que vale tentar o próximo modelo, ou None se trocar não ajuda.
 
     Chega aqui só o erro final: 503 e 429 por minuto já passaram por todas
-    as tentativas da política de retry no mesmo modelo.
+    as tentativas de retry no mesmo modelo.
     """
     if _cota_diaria_esgotada(erro):
         return "cota diária esgotada"
-    if erro.status_code in CODIGOS_TRANSITORIOS:
-        return f"erro {erro.status_code} persistente após {MAX_TENTATIVAS} tentativas"
+    codigo = _codigo_http(erro)
+    if codigo in CODIGOS_TRANSITORIOS:
+        return f"erro {codigo} persistente após {MAX_TENTATIVAS} tentativas"
     return None
 
 
-def _erro_todos_os_modelos(falhas: list[tuple[str, str]]) -> AgenteError:
+def _erro_todos_os_modelos(falhas: list[tuple[str, str]], tarefa: str) -> AgenteError:
     if all(motivo == "cota diária esgotada" for _, motivo in falhas):
         cabecalho = "Cota diária do Gemini esgotada em todos os modelos tentados:"
     else:
-        cabecalho = "Nenhum modelo do Gemini conseguiu gerar a ata. Modelos tentados:"
+        cabecalho = f"Nenhum modelo do Gemini conseguiu {tarefa}. Modelos tentados:"
     linhas = [f"   • {modelo}: {motivo}" for modelo, motivo in falhas]
     return AgenteError(
         "\n".join(
@@ -168,6 +186,36 @@ def _erro_todos_os_modelos(falhas: list[tuple[str, str]]) -> AgenteError:
             ]
         )
     )
+
+
+def tentar_modelos[T](executar: Callable[[str], T], tarefa: str = "gerar a ata") -> T:
+    """Chama `executar(modelo)` em cada modelo, em ordem, até um dar certo.
+
+    A ordem é GEMINI_MODEL e depois MODELOS_FALLBACK. Só passa para o próximo
+    quando `executar` falha com um erro da API que justifica a troca (cota
+    diária esgotada ou instabilidade que sobreviveu aos retries); qualquer
+    outro erro sobe direto. `tarefa` completa a mensagem de quando todos falham.
+    """
+    modelos = _modelos_a_tentar()
+    falhas: list[tuple[str, str]] = []
+
+    for indice, modelo in enumerate(modelos):
+        try:
+            return executar(modelo)
+        except Exception as erro:
+            motivo = _motivo_troca_de_modelo(erro)
+            if motivo is None:
+                raise
+            falhas.append((modelo, motivo))
+            ultimo_erro = erro
+            if indice + 1 < len(modelos):
+                print(
+                    f"⚠️  {motivo.capitalize()} para {modelo}. "
+                    f"Tentando {modelos[indice + 1]}...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+    raise _erro_todos_os_modelos(falhas, tarefa) from ultimo_erro
 
 
 def _instrucoes(consultas_historico: dict[str, str]) -> str:
@@ -264,29 +312,10 @@ def analisar_reuniao(transcricao: str, arquivo_origem: str = "<sem arquivo>") ->
     mas recebe as buscas no histórico que o anterior já fez. `arquivo_origem`
     só identifica a ata no histórico local.
     """
-    api_key = _carregar_api_key()
-    modelos = _modelos_a_tentar()
+    api_key = carregar_api_key()
     # Um contexto só para todos os modelos: carrega as consultas ao histórico.
     contexto = ContextoAnalise(transcricao=transcricao.strip())
-    falhas: list[tuple[str, str]] = []
-
-    for indice, modelo in enumerate(modelos):
-        try:
-            resultado = _executar(api_key, modelo, contexto)
-            break
-        except openai.APIStatusError as erro:
-            motivo = _motivo_troca_de_modelo(erro)
-            falhas.append((modelo, motivo))
-            ultimo_erro = erro
-            if indice + 1 < len(modelos):
-                print(
-                    f"⚠️  {motivo.capitalize()} para {modelo}. "
-                    f"Tentando {modelos[indice + 1]}...",
-                    file=sys.stderr,
-                    flush=True,
-                )
-    else:
-        raise _erro_todos_os_modelos(falhas) from ultimo_erro
+    resultado = tentar_modelos(lambda modelo: _executar(api_key, modelo, contexto))
 
     ata = resultado.final_output_as(Ata, raise_if_incorrect_type=True)
 

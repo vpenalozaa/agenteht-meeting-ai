@@ -2,4 +2,6 @@ openai-agents
 pydantic
 python-dotenv
 requests
+google-genai
+imageio-ffmpeg
 pytest
