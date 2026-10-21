@@ -302,9 +302,15 @@ GEMINI_MODEL=gemini-3.6-flash
   *(concluída)*
 - ✅ **Fase 3.5** — Transcrição automática da gravação da reunião (vídeo ou
   áudio). *(concluída)*
-- **Fase 4** — Integração com Microsoft Teams via Graph API.
+- **Fase 4** — Integração com Microsoft Teams. *(em andamento)*
+  - ✅ Importação de transcrições `.vtt` baixadas do Teams. *(concluída e
+    validada com uma transcrição real)*
+  - ✅ Importação de transcrições `.docx` baixadas do Teams. *(concluída e
+    validada com uma transcrição real)*
+  - ⏳ Integração direta via Microsoft Graph API. *(pendente: depende de
+    permissões de administrador no Microsoft 365)*
 - **Fase 5** — Camada de ação: criar tarefas, consultar SharePoint, follow-ups.
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
 
-> Status atual: **Fase 3.5 concluída — transcrição automática de vídeo e áudio,
-> ata em HTML, histórico em SQLite e envio automático por e-mail via n8n.**
+> Status atual: **Fase 4 em andamento — importação de transcrições do Teams
+> (`.vtt` e `.docx`) concluída; integração via Graph API pendente.**
