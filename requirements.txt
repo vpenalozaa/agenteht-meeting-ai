@@ -4,4 +4,5 @@ python-dotenv
 requests
 google-genai
 imageio-ffmpeg
+python-docx
 pytest

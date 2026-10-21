@@ -83,7 +83,7 @@ def _validar_formato(caminho: Path) -> None:
         return
     raise AgenteError(
         f'Formato não suportado: "{caminho.name}".\n'
-        "   Use uma transcrição em .txt, "
+        "   Use uma transcrição em .txt, uma transcrição do Teams (.docx, .vtt), "
         f"um vídeo ({', '.join(sorted(EXTENSOES_VIDEO))}) "
         f"ou um áudio ({', '.join(sorted(EXTENSOES_AUDIO))})."
     )

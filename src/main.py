@@ -1,9 +1,11 @@
-"""CLI do AgenteHT: gera a ata de uma reunião a partir da transcrição em .txt
-ou da própria gravação (vídeo ou áudio), que é transcrita antes da análise.
+"""CLI do AgenteHT: gera a ata de uma reunião a partir da transcrição em .txt,
+da transcrição baixada do Teams (.vtt ou .docx), que é convertida antes da
+análise, ou da própria gravação (vídeo ou áudio), que é transcrita antes.
 
 Uso:
     python src/main.py samples/reuniao_exemplo.txt
     python src/main.py samples/reuniao_exemplo.txt --html
+    python src/main.py samples/teams_exemplo.vtt --html
     python src/main.py samples/reuniao.mp4 --html
     python src/main.py samples/reuniao.mp4 --retranscrever
 """
@@ -18,6 +20,7 @@ from dotenv import load_dotenv
 
 from agent import AgenteError, analisar_reuniao
 from exportar_html import salvar_html
+from importar_teams import eh_transcricao_teams, importar_transcricao
 from models import Ata
 from transcricao import obter_transcricao
 
@@ -126,8 +129,8 @@ def _criar_parser() -> argparse.ArgumentParser:
     parser = _ParserPt(
         prog="python src/main.py",
         description=(
-            "Gera a ata de uma reunião a partir da transcrição em .txt "
-            "ou da gravação em vídeo ou áudio."
+            "Gera a ata de uma reunião a partir da transcrição em .txt, "
+            "da transcrição do Teams ou da gravação em vídeo ou áudio."
         ),
         formatter_class=_FormatadorPt,
         add_help=False,  # o -h/--help padrão vem com o texto em inglês
@@ -138,7 +141,8 @@ def _criar_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "transcricao",
         help=(
-            "caminho da transcrição em .txt (UTF-8) ou da gravação da reunião "
+            "caminho da transcrição em .txt (UTF-8), da transcrição baixada do "
+            "Teams (.vtt ou .docx) ou da gravação da reunião "
             "(vídeo .mp4, .mov, .mkv, .webm ou áudio .mp3, .wav, .m4a, .ogg)"
         ),
     )
@@ -216,6 +220,12 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
+    elif eh_transcricao_teams(caminho):
+        try:
+            transcricao = importar_transcricao(caminho)
+        except AgenteError as erro:
+            print(f"\n❌  {erro}", file=sys.stderr)
+            return 1
     else:
         # Gravação da reunião: transcreve (ou reaproveita a transcrição salva).
         try:

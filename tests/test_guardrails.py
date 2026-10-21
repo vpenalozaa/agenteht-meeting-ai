@@ -113,6 +113,51 @@ def test_entrada_aceita_formatos_com_horario_e_papel():
     assert verificar_transcricao(texto) is None
 
 
+def test_entrada_aceita_nomes_completos_do_teams():
+    texto = (
+        "Maria Eduarda de Souza Lima: bom dia, vamos começar pela migração.\n"
+        "Ana Clara D'Ávila: bom dia. O script está pronto?\n"
+        "Ana Clara D’Ávila: pergunto porque o deploy é amanhã.\n"
+        "Jean-Pierre dos Santos e Silva (TI): está, subi ontem para homologação.\n"
+    )
+
+    assert verificar_transcricao(texto) is None
+
+
+def test_entrada_aceita_nome_de_ate_8_palavras():
+    oito = "Maria Eduarda Cristina de Souza Lima dos Reis"
+    nove = "Maria Eduarda Cristina de Souza Lima dos Reis Neto"
+    falas = "\n".join(
+        f"{nome}: esta é a fala {i} sobre o andamento da migração."
+        for i, nome in enumerate([oito, "Bruno Lima", oito, "Bruno Lima"])
+    )
+
+    assert verificar_transcricao(falas) is None
+    assert verificar_transcricao(falas.replace(oito, nove)) is not None
+
+
+def test_entrada_nao_conta_frase_longa_terminada_em_dois_pontos_como_falante():
+    # 6 palavras minúsculas antes do ":" são frase, não nome.
+    texto = (
+        "A pauta de hoje é esta: migração.\n"
+        "O que ficou decidido foi isto: adiar.\n"
+        "Ana: o resto fica para a próxima semana, combinado com todo mundo.\n"
+    )
+
+    assert verificar_transcricao(texto) is not None
+
+
+def test_entrada_continua_ignorando_cabecalhos_com_nomes_longos():
+    texto = (
+        "Data: 20/10/2026\n"
+        "Participantes: Maria Eduarda de Souza Lima, Ana Clara D'Ávila\n"
+        "Pauta: migração do portal de chamados\n"
+        "Maria Eduarda de Souza Lima: bom dia, vamos começar pela migração.\n"
+    )
+
+    assert verificar_transcricao(texto) is not None
+
+
 def test_guardrail_de_entrada_roda_antes_do_modelo():
     assert validar_entrada.run_in_parallel is False
 
@@ -156,6 +201,21 @@ def test_saida_aceita_nome_mais_completo_que_na_transcricao():
     assert responsaveis_ausentes(ata, TRANSCRICAO_CURTA) == []
     assert _rodar_saida(ata, TRANSCRICAO_CURTA).output_info == []
     assert [t.responsavel for t in ata.tarefas] == ["Júlia Santos", "Camila Ribeiro"]
+
+
+@pytest.mark.parametrize(
+    "responsavel", ["Maria", "Maria Eduarda", "Eduarda Lima", "maria eduarda souza"]
+)
+def test_saida_aceita_parte_do_nome_completo_da_transcricao(responsavel):
+    # O Teams escreve o nome completo da conta; o modelo costuma citar só o primeiro.
+    transcricao = (
+        "Maria Eduarda de Souza Lima: eu reviso o rollback até sexta.\n"
+        "Ana Clara D'Ávila: combinado."
+    )
+    ata = _ata(responsavel, "Ana Clara")
+
+    assert _rodar_saida(ata, transcricao).output_info == []
+    assert [t.responsavel for t in ata.tarefas] == [responsavel, "Ana Clara"]
 
 
 def test_saida_nao_aceita_so_pela_particula_do_nome():

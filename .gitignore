@@ -60,6 +60,10 @@ samples/**/*.m4a
 samples/**/*.ogg
 *.log
 
+# Gravações e transcrições reais do Teams usadas para validação: têm dados
+# pessoais (.vtt, .docx, .mp4 e qualquer variação de nome)
+samples/reuniaoia-*
+
 # Histórico local de atas: JSON da Fase 2 e banco SQLite da Fase 3
 data/
 data/*.db

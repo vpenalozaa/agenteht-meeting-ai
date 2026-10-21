@@ -32,13 +32,18 @@ MIN_FALANTES = 2
 MENSAGEM_ENTRADA_INVALIDA = "O texto enviado não parece ser uma transcrição de reunião."
 
 # Uma fala: início de linha, horário opcional ("[00:12]", "10:05 -"), um nome
-# de até 4 palavras, papel opcional entre parênteses e ":" seguido de texto.
+# de até 8 palavras (o Teams usa o nome completo da conta, como "Maria Eduarda
+# de Souza Lima" ou "Ana Clara D'Ávila"), papel opcional entre parênteses e
+# ":" seguido de texto.
 _FALA = re.compile(
     r"^\s*(?:\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*[-–]?\s*)?"
-    r"(?P<nome>[^\W\d_][\w.'-]*(?:\s+[\w.'-]+){0,3})"
+    r"(?P<nome>[^\W\d_][\w.'’-]*(?:\s+[\w.'’-]+){0,7})"
     r"\s*(?:\([^)]{1,40}\))?\s*:\s*\S",
     re.MULTILINE,
 )
+# Até aqui, qualquer palavra serve de nome; acima disso, só nome com cara de
+# nome (veja `_parece_falante`).
+MAX_PALAVRAS_NOME_LIVRE = 4
 
 # Rótulos de cabeçalho que também têm o formato "Palavra: texto".
 _ROTULOS_CABECALHO = {
@@ -46,6 +51,9 @@ _ROTULOS_CABECALHO = {
     "ausentes", "pauta", "assunto", "tema", "titulo", "reuniao", "obs",
     "observacao", "observacoes",
 }
+
+# Partículas de nomes que aparecem em qualquer texto e não identificam ninguém.
+PARTICULAS_NOME = {"de", "da", "do", "das", "dos", "e", "di", "du", "del", "van", "von"}
 
 
 @dataclass
@@ -61,6 +69,21 @@ class ContextoAnalise:
     consultas_historico: dict[str, str] = field(default_factory=dict)
 
 
+def _parece_falante(nome: str) -> bool:
+    """Descarta rótulos de cabeçalho e frases longas terminadas em ":".
+
+    Um nome com mais de 4 palavras só conta se cada palavra começar com
+    maiúscula ou for partícula: "Maria Eduarda de Souza Lima" é falante,
+    "A pauta de hoje é esta" não.
+    """
+    if normalizar(nome) in _ROTULOS_CABECALHO:
+        return False
+    palavras = nome.split()
+    return len(palavras) <= MAX_PALAVRAS_NOME_LIVRE or all(
+        p[0].isupper() or p.casefold() in PARTICULAS_NOME for p in palavras
+    )
+
+
 def verificar_transcricao(texto: str) -> str | None:
     """Devolve o motivo da reprovação, ou None se parece uma transcrição."""
     texto = texto.strip()
@@ -72,7 +95,7 @@ def verificar_transcricao(texto: str) -> str | None:
     falantes = [
         normalizar(m.group("nome"))
         for m in _FALA.finditer(texto)
-        if normalizar(m.group("nome")) not in _ROTULOS_CABECALHO
+        if _parece_falante(m.group("nome"))
     ]
     if len(falantes) < MIN_FALAS or len(set(falantes)) < MIN_FALANTES:
         return (
@@ -83,10 +106,6 @@ def verificar_transcricao(texto: str) -> str | None:
     return None
 
 
-# Partículas de nomes que aparecem em qualquer texto e não identificam ninguém.
-_PARTICULAS_NOME = {"de", "da", "do", "das", "dos", "e", "di", "du", "del", "van", "von"}
-
-
 def _nome_aparece(nome: str, texto_normalizado: str) -> bool:
     """True se ao menos uma palavra do nome aparece como palavra inteira.
 
@@ -95,7 +114,7 @@ def _nome_aparece(nome: str, texto_normalizado: str) -> bool:
     """
     palavras = [
         p for p in re.findall(r"\w+", normalizar(nome))
-        if p not in _PARTICULAS_NOME and len(p) > 1
+        if p not in PARTICULAS_NOME and len(p) > 1
     ]
     return any(
         re.search(rf"(?<!\w){re.escape(p)}(?!\w)", texto_normalizado) for p in palavras

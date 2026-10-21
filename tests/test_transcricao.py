@@ -150,7 +150,7 @@ def test_extensao_nao_suportada_e_recusada_com_mensagem_clara(gemini, tmp_path, 
 
     mensagem = str(excecao.value)
     assert f'Formato não suportado: "{nome}"' in mensagem
-    assert ".txt" in mensagem
+    assert all(ext in mensagem for ext in (".txt", ".vtt", ".docx"))
     assert all(ext in mensagem for ext in (".mp4", ".mov", ".mkv", ".webm"))
     assert all(ext in mensagem for ext in (".mp3", ".wav", ".m4a", ".ogg"))
     assert gemini.enviados == [] and gemini.audios_extraidos == []
