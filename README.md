@@ -1,7 +1,8 @@
 # AgenteHT
 
-Agente de IA que recebe a transcrição de uma reunião (ou a própria gravação
-em vídeo ou áudio, que ele transcreve sozinho), analisa o conteúdo e
+Agente de IA que recebe a transcrição de uma reunião (em texto, baixada do
+Microsoft Teams ou a própria gravação em vídeo ou áudio, que ele transcreve
+sozinho), analisa o conteúdo e
 devolve uma **ata estruturada**: resumo, decisões tomadas, tarefas com
 responsáveis e prazos, riscos identificados e perguntas em aberto.
 
@@ -17,6 +18,7 @@ sistemas (e-mail, Teams, banco de dados, gestores de tarefas).
 | Framework de agente | OpenAI Agents SDK (`openai-agents`) |
 | LLM | Gemini, via endpoint compatível com a API da OpenAI |
 | Transcrição de gravações | SDK `google-genai` (Files API) + ffmpeg do `imageio-ffmpeg` |
+| Transcrições do Teams (.docx) | python-docx |
 | Validação de dados | Pydantic |
 | Configuração | python-dotenv |
 | Testes | pytest |
@@ -29,7 +31,7 @@ AgenteHT/
 ├── samples/        # transcrições de exemplo para teste
 ├── tests/          # testes automatizados
 ├── n8n/            # workflow do n8n que envia a ata por e-mail
-├── transcricoes/   # transcrições geradas das gravações (fora do controle de versão)
+├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
 ├── requirements.txt
 ├── .env.example    # modelo de variáveis de ambiente
 └── README.md
@@ -104,7 +106,18 @@ copy .env.example .env
    (`.mp3`, `.wav`, `.m4a`, `.ogg`). Veja [Transcrição de
    gravações](#transcrição-de-gravações).
 
-5. **Rode os testes**:
+5. **Ou passe a transcrição baixada do Teams** (`.vtt` ou `.docx`): o agente
+   converte para o formato `Nome: fala` e segue o mesmo fluxo:
+
+   ```powershell
+   python src/main.py samples/teams_exemplo.vtt --html
+   ```
+
+   Exemplos incluídos (fictícios): `teams_exemplo.vtt` e
+   `teams_exemplo.docx`. Veja [Transcrições do
+   Teams](#transcrições-do-teams).
+
+6. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
@@ -140,6 +153,45 @@ rodar o agente de novo com a mesma gravação. A transcrição usa a mesma lista
 de modelos, os mesmos retries e a mesma troca de modelo descritos em
 [Limites do plano gratuito do Gemini](#limites-do-plano-gratuito-do-gemini),
 e conta como uma requisição a mais na cota do dia.
+
+## Transcrições do Teams
+
+Sem acesso de administrador ao Microsoft 365, o caminho é a transcrição que o
+próprio Teams deixa o **organizador** da reunião baixar (a transcrição
+precisa ter sido ligada durante a reunião):
+
+1. No Teams, abra a reunião pelo **Calendário** ou pelo chat da reunião e vá
+   na aba **Resumo** (*Recap*).
+2. Em **Transcrição**, clique em **Baixar** e escolha **Baixar como .docx**
+   ou **Baixar como .vtt**.
+3. Rode o agente com o arquivo baixado:
+
+   ```powershell
+   python src/main.py "C:\Users\<você>\Downloads\Reunião semanal.vtt" --html
+   ```
+
+A conversão é local e não gasta cota do Gemini:
+
+- **`.vtt`**: horários, identificadores de bloco e tags são descartados; o
+  falante vem da tag de voz (`<v Nome>fala</v>`). As falas são ordenadas
+  pelo horário de início, porque o Teams grava alguns blocos fora de ordem
+  quando as falas se sobrepõem.
+- Marcações no nome do falante, como `(EXT)`, `(Guest)` ou `(Convidado)`,
+  são removidas, e ` - ` vira espaço: `Suporte - Ana Souza - (EXT)` vira
+  `Suporte Ana Souza`. Espaços sobrando e diferenças de maiúsculas não
+  separam a mesma pessoa em dois falantes.
+- **`.docx`**: o nome do falante e o horário ficam numa linha e a fala na
+  seguinte. O cabeçalho do documento (título, data, duração) e os avisos de
+  início e fim da transcrição são ignorados.
+- Nomes no formato do diretório da empresa (`Souza Lima, Maria Eduarda`)
+  viram `Maria Eduarda Souza Lima`. O guardrail de entrada aceita o nome
+  completo da conta, com até 8 palavras.
+- Falas seguidas da mesma pessoa viram uma linha só, e linhas vazias são
+  descartadas. Um arquivo sem nenhuma fala é recusado com uma mensagem clara.
+
+O texto convertido fica em `transcricoes/<nome do arquivo>.txt`, para
+conferência, e é refeito a cada execução. Daí em diante o fluxo é o mesmo:
+análise, histórico no banco, `--html` e aviso ao n8n.
 
 ## Automação com n8n
 
@@ -230,9 +282,8 @@ GEMINI_MODEL=gemini-3.6-flash
 
 - **Formato da transcrição:** o guardrail de entrada assume falas no formato
   `Nome: fala` (com horário e papel opcionais, ex: `[10:01] Camila (PO): ...`).
-  Ainda não há suporte ao formato **VTT** usado pelo Microsoft Teams
-  (`<v Nome>fala</v>`); transcrições nesse formato são recusadas. Isso será
-  tratado na **Fase 4**, junto com a integração com o Teams.
+  Transcrições do Teams (`.vtt` e `.docx`) são convertidas para esse formato
+  antes; veja [Transcrições do Teams](#transcrições-do-teams).
 - **Cota do plano gratuito:** veja [Limites do plano gratuito do
   Gemini](#limites-do-plano-gratuito-do-gemini). Cada ata pode usar mais de
   uma requisição (buscas no histórico + geração da ata).
