@@ -1,14 +1,56 @@
 # AgenteHT
 
-Agente de IA que recebe a transcrição de uma reunião (em texto, baixada do
-Microsoft Teams ou a própria gravação em vídeo ou áudio, que ele transcreve
-sozinho), analisa o conteúdo e
-devolve uma **ata estruturada**: resumo, decisões tomadas, tarefas com
-responsáveis e prazos, riscos identificados e perguntas em aberto.
+Agente de IA que transforma uma reunião (transcrição em texto, gravação em
+vídeo ou áudio, ou a transcrição baixada do Microsoft Teams) em uma **ata
+estruturada** com resumo, decisões, tarefas com responsáveis e prazos, riscos
+e perguntas em aberto, guarda o histórico das reuniões e envia a ata por
+e-mail automaticamente.
 
-A saída é validada com **Pydantic**, garantindo que o resultado do modelo
-sempre chegue em um formato previsível e pronto para ser consumido por outros
-sistemas (e-mail, Teams, banco de dados, gestores de tarefas).
+Veja uma ata gerada a partir de uma reunião fictícia em
+[`docs/exemplo_ata.html`](docs/exemplo_ata.html) (baixe e abra no navegador).
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    TXT[".txt<br/>Nome: fala"]
+    MIDIA["Vídeo ou áudio<br/>.mp4 .mp3 ..."]
+    TEAMS["Teams<br/>.vtt / .docx"]
+
+    MIDIA -->|"ffmpeg + Gemini<br/>(transcrição)"| TRANS["transcricoes/*.txt"]
+    TEAMS -->|"conversão local"| TRANS
+    TXT --> GIN
+    TRANS --> GIN
+
+    subgraph AGENTE["Agente (OpenAI Agents SDK + Gemini)"]
+        GIN["Guardrail de entrada<br/>é uma reunião?"] --> LLM["Meeting Analyst"]
+        LLM <-->|"tool buscar_reuniao_anterior"| DB[("SQLite<br/>histórico")]
+        LLM --> GOUT["Guardrail de saída<br/>responsáveis existem?"]
+    end
+
+    GOUT --> ATA["Ata validada<br/>(Pydantic)"]
+    ATA --> DB
+    ATA --> HTML["output/ata_*.html"]
+    HTML -->|"webhook"| N8N["n8n"]
+    N8N --> EMAIL["E-mail"]
+```
+
+## Decisões técnicas
+
+- **Saída estruturada com Pydantic:** o modelo responde num schema (`Ata`)
+  validado, então terminal, HTML, banco e e-mail consomem sempre o mesmo
+  formato, sem parsear texto livre.
+- **Guardrails de entrada e de saída:** a entrada é checada sem IA (tamanho,
+  falas de ao menos 2 pessoas) antes de gastar cota; na saída, responsável de
+  tarefa que não aparece na transcrição vira `null`, em vez de um nome
+  inventado. Veja [Guardrails](#guardrails).
+- **Rotação automática de modelos:** com cota diária esgotada ou instabilidade
+  persistente, o agente passa para o próximo modelo da lista, levando as
+  consultas ao histórico já feitas. Veja [Limites do plano gratuito do
+  Gemini](#limites-do-plano-gratuito-do-gemini).
+- **Reaproveitamento da transcrição salva:** a transcrição de uma gravação
+  fica em `transcricoes/` e é reutilizada nas próximas execuções, sem gastar
+  cota de novo; dá até para corrigir um nome à mão antes de reanalisar.
 
 ## Stack
 
@@ -31,6 +73,8 @@ AgenteHT/
 ├── samples/        # transcrições de exemplo para teste
 ├── tests/          # testes automatizados
 ├── n8n/            # workflow do n8n que envia a ata por e-mail
+├── docs/           # exemplo de ata gerada (reunião fictícia)
+├── assets/         # logo usada na ata em HTML
 ├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
 ├── requirements.txt
 ├── .env.example    # modelo de variáveis de ambiente
@@ -217,8 +261,8 @@ esse arquivo da pasta `/files` e envia o conteúdo por e-mail.
    credencial, não a senha. No nó **Send an Email**, crie uma credencial
    SMTP do Gmail (host `smtp.gmail.com`, porta `465`, SSL/TLS) usando o seu
    endereço e uma [senha de app](https://myaccount.google.com/apppasswords),
-   não a senha normal da conta. Aproveite para trocar o remetente e o
-   destinatário do nó pelos seus.
+   não a senha normal da conta. Troque também o remetente e o destinatário
+   do nó, que vêm como `voce@exemplo.com`, pelos seus.
 
 4. **Publique o workflow**: a URL de produção (`/webhook/nova-ata`) só
    responde com o workflow publicado. Sem isso, existe apenas a URL de teste
@@ -280,13 +324,22 @@ GEMINI_MODEL=gemini-3.6-flash
 
 ## Limitações conhecidas
 
+- **Microsoft Graph ainda não integrado:** o agente não busca as
+  transcrições direto do Teams. A integração via Graph API depende de
+  permissões de administrador no Microsoft 365; até lá, a transcrição é
+  baixada manualmente pelo organizador da reunião (`.vtt` ou `.docx`).
+- **Logo fora do e-mail:** a logo vai embutida no HTML em base64, o que
+  funciona no navegador, mas clientes de e-mail como o Gmail não exibem
+  imagens `data:`; no corpo do e-mail a ata aparece sem a logo.
 - **Formato da transcrição:** o guardrail de entrada assume falas no formato
   `Nome: fala` (com horário e papel opcionais, ex: `[10:01] Camila (PO): ...`).
   Transcrições do Teams (`.vtt` e `.docx`) são convertidas para esse formato
   antes; veja [Transcrições do Teams](#transcrições-do-teams).
-- **Cota do plano gratuito:** veja [Limites do plano gratuito do
-  Gemini](#limites-do-plano-gratuito-do-gemini). Cada ata pode usar mais de
-  uma requisição (buscas no histórico + geração da ata).
+- **Cota do plano gratuito do Gemini:** cerca de 20 requisições por dia por
+  modelo; cada ata pode usar mais de uma (buscas no histórico + geração da
+  ata) e cada gravação transcrita conta uma a mais. A rotação de modelos
+  adia, mas não elimina, o limite. Veja [Limites do plano gratuito do
+  Gemini](#limites-do-plano-gratuito-do-gemini).
 
 ## Roteiro
 
