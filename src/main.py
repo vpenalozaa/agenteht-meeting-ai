@@ -9,22 +9,35 @@ Uso:
     python src/main.py samples/teams_exemplo.vtt --data 2026-09-16
     python src/main.py samples/reuniao.mp4 --html
     python src/main.py samples/reuniao.mp4 --retranscrever
+
+Tarefas registradas (com status):
+    python src/main.py tarefas listar
+    python src/main.py tarefas listar --status pendente --responsavel Júlia
+    python src/main.py tarefas listar --vencidas
+    python src/main.py tarefas status 3 concluida
 """
 
 import argparse
 import os
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
 
 from agent import AgenteError, analisar_reuniao
-from datas import data_iso, interpretar_data
+from database import (
+    TarefaError,
+    TarefaRegistrada,
+    atualizar_status,
+    buscar_tarefa,
+    listar_tarefas,
+)
+from datas import data_iso, formatar_br, interpretar_data
 from exportar_html import salvar_html
 from importar_teams import eh_transcricao_teams, importar_transcricao
-from models import Ata
+from models import Ata, StatusTarefa
 from transcricao import obter_transcricao
 
 LARGURA = 72
@@ -106,7 +119,16 @@ def imprimir_ata(ata: Ata) -> None:
 _ERROS_ARGPARSE = {
     "the following arguments are required: ": "faltam argumentos obrigatórios: ",
     "unrecognized arguments: ": "argumentos não reconhecidos: ",
+    "argument ": "argumento ",
 }
+# Trechos do meio da mensagem, também em inglês no argparse.
+_TRECHOS_ARGPARSE = {
+    "invalid choice: ": "opção inválida: ",
+    "(choose from ": "(escolha entre ",
+}
+
+# Primeiro argumento que leva aos comandos de tarefas em vez da análise.
+COMANDO_TAREFAS = "tarefas"
 
 
 class _FormatadorPt(argparse.HelpFormatter):
@@ -124,6 +146,8 @@ class _ParserPt(argparse.ArgumentParser):
             if message.startswith(ingles):
                 message = portugues + message[len(ingles):]
                 break
+        for ingles, portugues in _TRECHOS_ARGPARSE.items():
+            message = message.replace(ingles, portugues)
         self.print_usage(sys.stderr)
         self.exit(2, f"Erro: {message}\nUse --help para ver as opções.\n")
 
@@ -147,6 +171,10 @@ def _criar_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=_FormatadorPt,
         add_help=False,  # o -h/--help padrão vem com o texto em inglês
+        epilog=(
+            f"Para acompanhar as tarefas registradas: "
+            f"python src/main.py {COMANDO_TAREFAS} --help"
+        ),
     )
     # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
     parser._positionals.title = "Argumentos"
@@ -222,8 +250,18 @@ def notificar_n8n(nome_arquivo: str) -> bool:
     return True
 
 
+def _eh_comando_tarefas(argumentos: list[str]) -> bool:
+    """`tarefas` como primeiro argumento, a menos que seja um arquivo de verdade."""
+    return bool(argumentos) and argumentos[0] == COMANDO_TAREFAS and not Path(
+        COMANDO_TAREFAS
+    ).is_file()
+
+
 def main() -> int:
     _preparar_terminal()
+
+    if _eh_comando_tarefas(sys.argv[1:]):
+        return comando_tarefas(sys.argv[2:])
 
     args = _criar_parser().parse_args()
 
@@ -277,6 +315,149 @@ def main() -> int:
         notificar_n8n(arquivo_html.name)
 
     return 0
+
+
+# ── Comandos de tarefas ───────────────────────────────────────────────────
+
+_ROTULO_STATUS = {
+    StatusTarefa.PENDENTE: "⏳",
+    StatusTarefa.EM_ANDAMENTO: "🔄",
+    StatusTarefa.CONCLUIDA: "✅",
+    StatusTarefa.CANCELADA: "🚫",
+}
+_STATUS_VALIDOS = ", ".join(s.value for s in StatusTarefa)
+
+
+def _hoje() -> date:
+    """Data de hoje; isolada para os testes fixarem o dia."""
+    return date.today()
+
+
+def _id_tarefa(texto: str) -> int:
+    """Tipo do argumento id: inteiro positivo."""
+    if not texto.isdigit() or int(texto) == 0:
+        raise argparse.ArgumentTypeError(f"id inválido: '{texto}' (use o número da tarefa)")
+    return int(texto)
+
+
+def _momento_br(iso: str) -> str:
+    """'2026-11-21T14:32:05' → '21/11/2026 14:32'."""
+    try:
+        return datetime.fromisoformat(iso).strftime("%d/%m/%Y %H:%M")
+    except ValueError:
+        return iso
+
+
+def _criar_parser_tarefas() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog=f"python src/main.py {COMANDO_TAREFAS}",
+        description="Lista as tarefas registradas nas atas e muda o status delas.",
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    parser._positionals.title = "Comandos"
+    parser._optionals.title = "Opções"
+    parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+    comandos = parser.add_subparsers(dest="comando", required=True, metavar="comando")
+
+    listar = comandos.add_parser(
+        "listar",
+        # prog explícito: o padrão herda o "Uso: " do pai e sai "Uso: Uso: ...".
+        prog=f"python src/main.py {COMANDO_TAREFAS} listar",
+        help="lista as tarefas, com filtros opcionais",
+        description="Lista as tarefas registradas, das com prazo mais próximo às sem prazo.",
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    listar._optionals.title = "Opções"
+    listar.add_argument(
+        "--status", metavar="STATUS", help=f"só as tarefas com este status ({_STATUS_VALIDOS})"
+    )
+    listar.add_argument(
+        "--responsavel",
+        metavar="NOME",
+        help="só as tarefas deste responsável (ignora maiúsculas e acentos)",
+    )
+    listar.add_argument(
+        "--vencidas",
+        action="store_true",
+        help="só as pendentes ou em andamento com prazo anterior a hoje",
+    )
+    listar.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+
+    status = comandos.add_parser(
+        "status",
+        # prog explícito: o padrão herda o "Uso: " do pai e sai "Uso: Uso: ...".
+        prog=f"python src/main.py {COMANDO_TAREFAS} status",
+        help="muda o status de uma tarefa pelo id",
+        description="Muda o status de uma tarefa. O id aparece na listagem (#id).",
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    status._positionals.title = "Argumentos"
+    status._optionals.title = "Opções"
+    status.add_argument("id", type=_id_tarefa, help="número da tarefa, como na listagem")
+    status.add_argument("novo_status", metavar="status", help=f"novo status ({_STATUS_VALIDOS})")
+    status.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+    return parser
+
+
+def _descrever_filtros(args: argparse.Namespace, hoje: date) -> str:
+    filtros = []
+    if args.status:
+        filtros.append(f"status {args.status}")
+    if args.responsavel:
+        filtros.append(f"responsável {args.responsavel}")
+    if args.vencidas:
+        filtros.append(f"vencidas em {formatar_br(hoje)}")
+    return f" — {', '.join(filtros)}" if filtros else ""
+
+
+def imprimir_tarefa(tarefa: TarefaRegistrada, hoje: date) -> None:
+    """Uma tarefa da listagem: id, status, prazo em DD/MM/AAAA e ata de origem."""
+    print(f"#{tarefa.id}  {_ROTULO_STATUS[tarefa.status]} [{tarefa.status}]  {tarefa.descricao}")
+    vencida = "  ⚠️  vencida" if tarefa.vencida(hoje) else ""
+    print(
+        f"    👤 {_ou_vazio(tarefa.responsavel, 'sem responsável definido')}"
+        f"    📅 {_ou_vazio(tarefa.prazo_exibicao(), 'sem prazo definido')}{vencida}"
+    )
+    reuniao = f" (reunião de {tarefa.data_reuniao})" if tarefa.data_reuniao else ""
+    print(f"    📁 {tarefa.arquivo_origem}{reuniao}")
+    if tarefa.concluida_em:
+        print(f"    🏁 concluída em {_momento_br(tarefa.concluida_em)}")
+
+
+def _listar(args: argparse.Namespace) -> int:
+    hoje = _hoje()
+    tarefas = listar_tarefas(
+        status=args.status, responsavel=args.responsavel, vencidas=args.vencidas, hoje=hoje
+    )
+    _titulo(f"✅  TAREFAS ({len(tarefas)}){_descrever_filtros(args, hoje)}")
+    if not tarefas:
+        print("Nenhuma tarefa encontrada.")
+    for tarefa in tarefas:
+        imprimir_tarefa(tarefa, hoje)
+    print()
+    return 0
+
+
+def _mudar_status(args: argparse.Namespace) -> int:
+    anterior = buscar_tarefa(args.id).status
+    tarefa = atualizar_status(args.id, args.novo_status)
+    print(f"✔️  Tarefa #{tarefa.id}: {anterior} → {tarefa.status}")
+    imprimir_tarefa(tarefa, _hoje())
+    return 0
+
+
+def comando_tarefas(argumentos: list[str]) -> int:
+    """`python src/main.py tarefas ...`: listar ou mudar o status."""
+    args = _criar_parser_tarefas().parse_args(argumentos)
+    executar = _listar if args.comando == "listar" else _mudar_status
+    try:
+        return executar(args)
+    except TarefaError as erro:
+        print(f"❌  {erro}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
