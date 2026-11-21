@@ -15,10 +15,15 @@ Tarefas registradas (com status):
     python src/main.py tarefas listar --status pendente --responsavel Júlia
     python src/main.py tarefas listar --vencidas
     python src/main.py tarefas status 3 concluida
+
+Atas repetidas (mesma transcrição analisada mais de uma vez):
+    python src/main.py deduplicar            # só simula
+    python src/main.py deduplicar --aplicar  # faz backup e aplica
 """
 
 import argparse
 import os
+import sqlite3
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -35,6 +40,7 @@ from database import (
     listar_tarefas,
 )
 from datas import data_iso, formatar_br, interpretar_data
+from deduplicacao import RelatorioDeduplicacao, deduplicar
 from exportar_html import salvar_html
 from importar_teams import eh_transcricao_teams, importar_transcricao
 from models import Ata, StatusTarefa
@@ -127,8 +133,9 @@ _TRECHOS_ARGPARSE = {
     "(choose from ": "(escolha entre ",
 }
 
-# Primeiro argumento que leva aos comandos de tarefas em vez da análise.
+# Primeiros argumentos que levam a outros comandos em vez da análise.
 COMANDO_TAREFAS = "tarefas"
+COMANDO_DEDUPLICAR = "deduplicar"
 
 
 class _FormatadorPt(argparse.HelpFormatter):
@@ -173,7 +180,8 @@ def _criar_parser() -> argparse.ArgumentParser:
         add_help=False,  # o -h/--help padrão vem com o texto em inglês
         epilog=(
             f"Para acompanhar as tarefas registradas: "
-            f"python src/main.py {COMANDO_TAREFAS} --help"
+            f"python src/main.py {COMANDO_TAREFAS} --help. "
+            f"Para limpar atas repetidas: python src/main.py {COMANDO_DEDUPLICAR} --help"
         ),
     )
     # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
@@ -250,11 +258,13 @@ def notificar_n8n(nome_arquivo: str) -> bool:
     return True
 
 
+def _eh_comando(argumentos: list[str], comando: str) -> bool:
+    """`comando` como primeiro argumento, a menos que seja um arquivo de verdade."""
+    return bool(argumentos) and argumentos[0] == comando and not Path(comando).is_file()
+
+
 def _eh_comando_tarefas(argumentos: list[str]) -> bool:
-    """`tarefas` como primeiro argumento, a menos que seja um arquivo de verdade."""
-    return bool(argumentos) and argumentos[0] == COMANDO_TAREFAS and not Path(
-        COMANDO_TAREFAS
-    ).is_file()
+    return _eh_comando(argumentos, COMANDO_TAREFAS)
 
 
 def main() -> int:
@@ -262,6 +272,8 @@ def main() -> int:
 
     if _eh_comando_tarefas(sys.argv[1:]):
         return comando_tarefas(sys.argv[2:])
+    if _eh_comando(sys.argv[1:], COMANDO_DEDUPLICAR):
+        return comando_deduplicar(sys.argv[2:])
 
     args = _criar_parser().parse_args()
 
@@ -458,6 +470,78 @@ def comando_tarefas(argumentos: list[str]) -> int:
     except TarefaError as erro:
         print(f"❌  {erro}", file=sys.stderr)
         return 2
+
+
+# ── Deduplicação ──────────────────────────────────────────────────────────
+
+
+def _criar_parser_deduplicar() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog=f"python src/main.py {COMANDO_DEDUPLICAR}",
+        description=(
+            "Unifica as atas da mesma reunião (mesma transcrição analisada mais de "
+            "uma vez). Fica a ata mais recente; tarefas equivalentes viram uma só, "
+            "com o status mais avançado. Sem --aplicar, só mostra o que seria feito."
+        ),
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    parser._optionals.title = "Opções"
+    parser.add_argument(
+        "--aplicar",
+        action="store_true",
+        help="aplica a limpeza (antes, salva um backup do banco em data/backups/)",
+    )
+    parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+    return parser
+
+
+def _lista_de_ids(ids) -> str:
+    return ", ".join(f"#{i}" for i in ids)
+
+
+def imprimir_relatorio_deduplicacao(relatorio: RelatorioDeduplicacao) -> None:
+    modo = "aplicada" if relatorio.aplicado else "simulação (nada foi alterado)"
+    _titulo(f"🧹  DEDUPLICAÇÃO — {modo}")
+    if relatorio.backup:
+        print(f"💾  Backup salvo em {relatorio.backup}")
+    if not relatorio.grupos:
+        print("Nenhuma reunião repetida encontrada.")
+    for grupo in relatorio.grupos:
+        total = len(grupo.descartadas) + 1
+        print(
+            f"• {grupo.arquivo_origem}: {total} atas "
+            f"({_lista_de_ids(sorted((*grupo.descartadas, grupo.mantida)))}) "
+            f"→ fica a #{grupo.mantida} (registrada em {_momento_br(grupo.mantida_em)})"
+        )
+    print()
+    print(f"Atas:    {relatorio.atas_antes} → {relatorio.atas_depois}")
+    print(
+        f"Tarefas: {relatorio.tarefas_antes} → {relatorio.tarefas_depois}  "
+        f"({relatorio.tarefas_unificadas} unificadas, {relatorio.tarefas_movidas} "
+        f"movidas para a ata mantida, {relatorio.tarefas_descartadas} descartadas)"
+    )
+    if relatorio.atas_sem_hash:
+        print(
+            f"⚠️  {relatorio.atas_sem_hash} ata(s) sem a transcrição de origem: não "
+            "dá para saber se são repetidas, então ficam como estão."
+        )
+    if not relatorio.aplicado and relatorio.grupos:
+        print()
+        print(f"Para aplicar: python src/main.py {COMANDO_DEDUPLICAR} --aplicar")
+    print()
+
+
+def comando_deduplicar(argumentos: list[str]) -> int:
+    """`python src/main.py deduplicar [--aplicar]`."""
+    args = _criar_parser_deduplicar().parse_args(argumentos)
+    try:
+        relatorio = deduplicar(aplicar=args.aplicar)
+    except (OSError, sqlite3.Error) as erro:
+        print(f"❌  Não foi possível deduplicar o banco: {erro}", file=sys.stderr)
+        return 1
+    imprimir_relatorio_deduplicacao(relatorio)
+    return 0
 
 
 if __name__ == "__main__":

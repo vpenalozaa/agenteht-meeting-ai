@@ -211,7 +211,9 @@ def api(monkeypatch):
 
     monkeypatch.setattr(OpenAIChatCompletionsModel, "get_response", get_response)
     monkeypatch.setattr(agent, "carregar_api_key", lambda: "chave-de-teste")
-    monkeypatch.setattr(agent, "salvar_ata", lambda ata, origem: estado["salvas"].append(ata))
+    monkeypatch.setattr(
+        agent, "salvar_ata", lambda ata, origem, **kwargs: estado["salvas"].append(ata)
+    )
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     return estado
 

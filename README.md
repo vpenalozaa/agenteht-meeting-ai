@@ -29,10 +29,12 @@ flowchart LR
     end
 
     GOUT --> ATA["Ata validada<br/>(Pydantic)"]
-    ATA --> DB
+    ATA -->|"hash da transcrição:<br/>nova ou atualiza a existente"| DB
     ATA -->|"mesma transação"| TAREFAS[("SQLite<br/>tarefas + status")]
     DB -. "ata_id" .- TAREFAS
     CLI["CLI: tarefas listar<br/>tarefas status"] <--> TAREFAS
+    DEDUP["CLI: deduplicar<br/>(simula; --aplicar faz backup)"] --> DB
+    DEDUP --> TAREFAS
     ATA --> HTML["output/ata_*.html"]
     HTML -->|"webhook"| N8N["n8n"]
     N8N --> EMAIL["E-mail"]
@@ -57,6 +59,11 @@ flowchart LR
   lista com filtros (status, responsável, vencidas) e atualiza pelo id. O
   status é de quem acompanha a tarefa, não do agente. Veja [Tarefas com
   status](#tarefas-com-status).
+- **Sem atas repetidas:** cada ata guarda o hash da transcrição analisada.
+  Analisar de novo a mesma reunião atualiza a ata existente, e as tarefas
+  que já existiam mantêm id, status e vínculos externos. O comando
+  `deduplicar` limpa as repetições antigas, simulando por padrão. Veja
+  [Deduplicação](#deduplicação).
 - **Rotação automática de modelos:** com cota diária esgotada ou instabilidade
   persistente, o agente passa para o próximo modelo da lista, levando as
   consultas ao histórico já feitas. Veja [Limites do plano gratuito do
@@ -191,7 +198,16 @@ copy .env.example .env
 
    Veja [Tarefas com status](#tarefas-com-status).
 
-7. **Rode os testes**:
+7. **Limpe atas repetidas** (a mesma reunião analisada mais de uma vez):
+
+   ```powershell
+   python src/main.py deduplicar            # só mostra o que seria feito
+   python src/main.py deduplicar --aplicar  # faz backup e aplica
+   ```
+
+   Veja [Deduplicação](#deduplicação).
+
+8. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
@@ -390,11 +406,62 @@ de vencida e a ata de origem. Concluir preenche `concluida_em`; reabrir
 (voltar para `pendente` ou `em_andamento`) limpa a data. Status inválido ou
 id inexistente terminam com erro e código 2, sem alterar nada.
 
+### Deduplicação
+
+**A mesma reunião** é a mesma transcrição: o SHA-256 do texto analisado
+(depois da conversão do Teams ou da transcrição da gravação), sem diferença
+de maiúsculas e com espaços colapsados, guardado em `hash_transcricao`.
+
+**Ao analisar de novo** uma transcrição que já está no banco, a ata
+existente é atualizada (mesmo id) em vez de criar outra. As tarefas são
+comparadas pela descrição + responsável, sem acentos, caixa ou espaços
+extras:
+
+| Situação na reanálise | O que acontece |
+| --- | --- |
+| Tarefa que já existia | Mantém id, status, `concluida_em` e vínculos externos; texto e prazo são atualizados |
+| Tarefa nova | Entra como `pendente` |
+| Tarefa que sumiu, pendente e sem vínculo | É removida |
+| Tarefa que sumiu, com outro status ou vínculo | Fica |
+
+"Vínculo externo" é qualquer coluna que uma integração criar em `tarefas`
+(ex: `trello_card_id`). Ata e tarefas são gravadas numa única transação.
+
+**Atas repetidas antigas** são limpas com `python src/main.py deduplicar`:
+
+- Sem `--aplicar`, só simula: mostra as reuniões repetidas, qual ata fica e
+  as contagens antes/depois, sem alterar o banco.
+- Com `--aplicar`, primeiro salva um backup em
+  `data/backups/agenteht_AAAAMMDD_HHMMSS.db` e depois aplica tudo numa
+  transação.
+- Fica a ata mais recente de cada reunião. Tarefas equivalentes viram uma
+  só, com o status mais avançado (`pendente` < `em_andamento` < `cancelada`
+  < `concluida`) e os vínculos externos que faltarem. Tarefas sem
+  equivalente que já foram acompanhadas (status diferente de pendente ou com
+  vínculo) são movidas para a ata mantida; as pendentes sem vínculo são
+  descartadas.
+
+**Atas antigas** recebem o hash na primeira execução, a partir do arquivo da
+transcrição (`samples/<nome>.txt` ou `transcricoes/<nome>.txt`). Se o
+arquivo não existe mais, o hash fica `null` e a ata nunca é tratada como
+repetida.
+
+Para restaurar o backup, feche o agente e copie o arquivo de
+`data/backups/` por cima de `data/agenteht.db`.
+
 Bancos criados antes desta versão ganham a tabela na primeira execução,
 populada a partir do JSON das atas já salvas (todas como `pendente`). Rodar
 de novo não duplica: só entram atas que ainda não têm tarefas na tabela.
 
 ## Limitações conhecidas
+
+- **Reanálise reescreve tarefas:** o modelo costuma descrever a mesma tarefa
+  com outras palavras a cada análise ("Finalizar o script..." vs. "Terminar
+  o script..."). Como a comparação é por texto normalizado, uma tarefa
+  reescrita conta como nova; a antiga só fica se já tiver sido acompanhada.
+- **Mesma reunião em formatos diferentes:** o `.vtt` e o `.docx` de uma
+  mesma reunião do Teams geram textos diferentes, então não são
+  reconhecidos como a mesma reunião.
 
 - **Microsoft Graph ainda não integrado:** o agente não busca as
   transcrições direto do Teams. A integração via Graph API depende de

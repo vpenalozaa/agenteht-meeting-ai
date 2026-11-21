@@ -12,15 +12,23 @@ inicialização, sem perder dados (veja `_migrar`).
 
 A busca devolve registros no mesmo formato usado desde a Fase 2:
 
-    {"id": ..., "data_registro": "...", "arquivo_origem": "...", "ata": {...}}
+    {"id": ..., "data_registro": "...", "arquivo_origem": "...",
+     "hash_transcricao": "..." | None, "ata": {...}}
 
 Tarefas com status: além do JSON (mantido para a busca no histórico), cada
 tarefa vira uma linha da tabela `tarefas`, ligada à ata por `ata_id`, com
 status, datas de criação, atualização e conclusão. Bancos antigos ganham a
 tabela na inicialização, populada a partir do JSON das atas já salvas (veja
 `_migrar_tarefas`).
+
+Deduplicação: cada ata guarda `hash_transcricao`, o SHA-256 da transcrição
+normalizada. Analisar de novo a mesma transcrição atualiza a ata existente
+em vez de criar outra, e as tarefas são sincronizadas pela chave
+descrição + responsável (veja `salvar_ata` e `_sincronizar_tarefas`). A
+limpeza das repetições antigas fica em deduplicacao.py.
 """
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -115,7 +123,19 @@ CREATE TABLE IF NOT EXISTS reunioes (
 """
 
 # Colunas que entraram depois da primeira versão da tabela: nome → tipo.
-_COLUNAS_NOVAS = {"data_reuniao_iso": "TEXT"}
+_COLUNAS_NOVAS = {"data_reuniao_iso": "TEXT", "hash_transcricao": "TEXT"}
+
+# Onde procurar a transcrição das atas antigas para calcular o hash: os .txt
+# analisados direto (samples/) e os gerados de Teams e gravações (transcricoes/).
+_RAIZ = Path(__file__).resolve().parent.parent
+PASTAS_TRANSCRICOES = (_RAIZ / "samples", _RAIZ / "transcricoes")
+
+# Colunas da própria tabela `tarefas`. Qualquer outra (ex: trello_card_id,
+# criada por uma integração) é vínculo externo e protege a tarefa.
+_COLUNAS_TAREFA = {
+    "id", "ata_id", "posicao", "descricao", "responsavel", "prazo", "prazo_data",
+    "status", "criada_em", "atualizada_em", "concluida_em",
+}
 
 
 def normalizar(texto: str) -> str:
@@ -142,12 +162,57 @@ def _iso(texto: str | None) -> str | None:
     return data.isoformat() if data else None
 
 
+def _sem_espacos_extras(texto: str) -> str:
+    return re.sub(r"\s+", " ", texto).strip()
+
+
+def hash_transcricao(transcricao: str) -> str:
+    """SHA-256 da transcrição normalizada: identifica a mesma reunião.
+
+    A normalização (Unicode NFKC, sem caixa, espaços colapsados) faz o mesmo
+    texto com quebra de linha final, BOM removido ou espaços diferentes dar o
+    mesmo hash.
+    """
+    normalizada = _sem_espacos_extras(unicodedata.normalize("NFKC", transcricao).casefold())
+    return hashlib.sha256(normalizada.encode("utf-8")).hexdigest()
+
+
+def _hash_opcional(transcricao: str | None) -> str | None:
+    return hash_transcricao(transcricao) if transcricao and transcricao.strip() else None
+
+
+def fonte_da_transcricao(arquivo_origem: str) -> Path | None:
+    """Arquivo com a transcrição analisada para uma ata antiga, se ainda existir.
+
+    `.txt` era lido direto (procura em samples/); Teams e gravações viravam
+    `transcricoes/<nome>.txt`.
+    """
+    nome = Path(arquivo_origem)
+    candidatos = []
+    if nome.suffix.lower() == ".txt":
+        candidatos += [pasta / nome.name for pasta in PASTAS_TRANSCRICOES]
+    candidatos += [pasta / f"{nome.stem}.txt" for pasta in PASTAS_TRANSCRICOES[1:]]
+    return next((c for c in candidatos if c.is_file()), None)
+
+
+def _hash_do_arquivo(arquivo_origem: str) -> str | None:
+    fonte = fonte_da_transcricao(arquivo_origem)
+    if fonte is None:
+        return None
+    try:
+        return _hash_opcional(fonte.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def _migrar(conexao: sqlite3.Connection) -> None:
     """Adiciona as colunas que faltam em um banco antigo, sem tocar nos dados.
 
     `ALTER TABLE ... ADD COLUMN` só acrescenta a coluna (com NULL nas linhas
-    existentes); depois, `data_reuniao_iso` é preenchida a partir do texto de
-    `data_reuniao` quando ele traz uma data completa.
+    existentes); depois, cada coluna nova é preenchida uma única vez:
+    `data_reuniao_iso` a partir do texto de `data_reuniao`, e
+    `hash_transcricao` a partir do arquivo da transcrição, quando ele ainda
+    existe (senão fica null e a ata nunca é tratada como repetida).
     """
     existentes = {linha["name"] for linha in conexao.execute("PRAGMA table_info(reunioes)")}
     for nome, tipo in _COLUNAS_NOVAS.items():
@@ -161,6 +226,15 @@ def _migrar(conexao: sqlite3.Connection) -> None:
             "UPDATE reunioes SET data_reuniao_iso = ? WHERE id = ?",
             [(_iso(linha["data_reuniao"]), linha["id"]) for linha in linhas],
         )
+    if "hash_transcricao" not in existentes:
+        linhas = conexao.execute("SELECT id, arquivo_origem FROM reunioes").fetchall()
+        conexao.executemany(
+            "UPDATE reunioes SET hash_transcricao = ? WHERE id = ?",
+            [(_hash_do_arquivo(linha["arquivo_origem"]), linha["id"]) for linha in linhas],
+        )
+    conexao.execute(
+        "CREATE INDEX IF NOT EXISTS idx_reunioes_hash ON reunioes (hash_transcricao)"
+    )
 
 
 def _inserir_tarefas(
@@ -172,31 +246,123 @@ def _inserir_tarefas(
     `INSERT OR IGNORE`, gravar a mesma ata de novo não duplica nada.
     """
     linhas = [
-        (
-            ata_id,
-            posicao,
-            str(item.get("tarefa") or "").strip() or "(tarefa sem descrição)",
-            item.get("responsavel"),
-            item.get("prazo"),
-            # Só entra data ISO válida; atas anteriores ao prazo_data ficam null.
-            (data := data_iso(item.get("prazo_data"))) and data.isoformat(),
-            criada_em,
-            criada_em,
-        )
+        (ata_id, posicao, *_campos_da_tarefa(item), criada_em, criada_em)
         for posicao, item in enumerate(tarefas)
         if isinstance(item, dict)
     ]
     antes = conexao.total_changes
-    conexao.executemany(
-        """
-        INSERT OR IGNORE INTO tarefas (
-            ata_id, posicao, descricao, responsavel, prazo, prazo_data,
-            criada_em, atualizada_em
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        linhas,
-    )
+    conexao.executemany(_SQL_INSERIR_TAREFA.replace("INSERT", "INSERT OR IGNORE"), linhas)
     return conexao.total_changes - antes
+
+
+_SQL_INSERIR_TAREFA = """
+INSERT INTO tarefas (
+    ata_id, posicao, descricao, responsavel, prazo, prazo_data,
+    criada_em, atualizada_em
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def _campos_da_tarefa(item: dict) -> tuple[str, str | None, str | None, str | None]:
+    """(descricao, responsavel, prazo, prazo_data) de uma tarefa do JSON da ata."""
+    return (
+        str(item.get("tarefa") or "").strip() or "(tarefa sem descrição)",
+        item.get("responsavel"),
+        item.get("prazo"),
+        # Só entra data ISO válida; atas anteriores ao prazo_data ficam null.
+        (data := data_iso(item.get("prazo_data"))) and data.isoformat(),
+    )
+
+
+def chave_tarefa(descricao: str | None, responsavel: str | None) -> tuple[str, str]:
+    """Identidade de uma tarefa entre análises: descrição + responsável,
+    sem acentos, sem caixa e sem espaços extras."""
+    return (
+        _sem_espacos_extras(normalizar(descricao or "")),
+        _sem_espacos_extras(normalizar(responsavel or "")),
+    )
+
+
+def colunas_externas(conexao: sqlite3.Connection) -> list[str]:
+    """Colunas de `tarefas` criadas por integrações (vínculos externos)."""
+    return [
+        linha["name"]
+        for linha in conexao.execute("PRAGMA table_info(tarefas)")
+        if linha["name"] not in _COLUNAS_TAREFA
+    ]
+
+
+def tem_vinculo_externo(tarefa: sqlite3.Row | dict, externas: list[str]) -> bool:
+    return any(tarefa[coluna] is not None for coluna in externas)
+
+
+@dataclass(frozen=True)
+class ResultadoSincronizacao:
+    """O que aconteceu com as tarefas de uma ata reanalisada."""
+
+    mantidas: int = 0
+    novas: int = 0
+    removidas: int = 0
+    preservadas: int = 0  # sumiram da reanálise, mas têm status ou vínculo
+
+
+def _sincronizar_tarefas(
+    conexao: sqlite3.Connection, ata_id: int, novas: list[dict], agora: str
+) -> ResultadoSincronizacao:
+    """Aplica a lista de tarefas de uma reanálise às tarefas já gravadas.
+
+    - Mesma chave (`chave_tarefa`): mantém id, status, concluida_em e
+      vínculos externos; atualiza texto, prazo e posição.
+    - Tarefa nova: entra como pendente.
+    - Tarefa que sumiu: removida só se pendente e sem vínculo externo; senão
+      fica, depois das tarefas da reanálise.
+    """
+    externas = colunas_externas(conexao)
+    atuais = conexao.execute(
+        "SELECT * FROM tarefas WHERE ata_id = ? ORDER BY posicao", (ata_id,)
+    ).fetchall()
+    livres: dict[tuple[str, str], list[sqlite3.Row]] = {}
+    for linha in atuais:
+        livres.setdefault(chave_tarefa(linha["descricao"], linha["responsavel"]), []).append(linha)
+    # Tira as posições do caminho para reordenar sem violar UNIQUE(ata_id, posicao).
+    conexao.execute("UPDATE tarefas SET posicao = -id WHERE ata_id = ?", (ata_id,))
+
+    mantidas = inseridas = 0
+    posicao = 0
+    for item in (i for i in novas if isinstance(i, dict)):
+        campos = _campos_da_tarefa(item)
+        iguais = livres.get(chave_tarefa(campos[0], campos[1]))
+        if iguais:
+            linha = iguais.pop(0)
+            mudou = campos != (
+                linha["descricao"], linha["responsavel"], linha["prazo"], linha["prazo_data"]
+            )
+            conexao.execute(
+                """
+                UPDATE tarefas SET posicao = ?, descricao = ?, responsavel = ?,
+                    prazo = ?, prazo_data = ?, atualizada_em = ?
+                WHERE id = ?
+                """,
+                (posicao, *campos, agora if mudou else linha["atualizada_em"], linha["id"]),
+            )
+            mantidas += 1
+        else:
+            conexao.execute(_SQL_INSERIR_TAREFA, (ata_id, posicao, *campos, agora, agora))
+            inseridas += 1
+        posicao += 1
+
+    removidas = preservadas = 0
+    for linha in (linha for sobra in livres.values() for linha in sobra):
+        if linha["status"] == StatusTarefa.PENDENTE and not tem_vinculo_externo(linha, externas):
+            conexao.execute("DELETE FROM tarefas WHERE id = ?", (linha["id"],))
+            removidas += 1
+        else:
+            conexao.execute(
+                "UPDATE tarefas SET posicao = ? WHERE id = ?", (posicao, linha["id"])
+            )
+            posicao += 1
+            preservadas += 1
+    return ResultadoSincronizacao(mantidas, inseridas, removidas, preservadas)
 
 
 def _migrar_tarefas(conexao: sqlite3.Connection) -> int:
@@ -226,6 +392,17 @@ def _migrar_tarefas(conexao: sqlite3.Connection) -> int:
     return migradas
 
 
+def preparar_banco(conexao: sqlite3.Connection) -> int:
+    """Cria as tabelas ou migra um banco antigo, na conexão dada.
+
+    Devolve quantas tarefas foram migradas do JSON (0 se nada era novo).
+    """
+    conexao.execute(_SQL_CRIAR_TABELA)
+    _migrar(conexao)
+    conexao.execute(_SQL_CRIAR_TABELA_TAREFAS)
+    return _migrar_tarefas(conexao)
+
+
 def inicializar_banco() -> int:
     """Cria o banco e as tabelas, ou migra um banco antigo.
 
@@ -233,41 +410,64 @@ def inicializar_banco() -> int:
     não havia nada novo).
     """
     with closing(_conectar()) as conexao, conexao:
-        conexao.execute(_SQL_CRIAR_TABELA)
-        _migrar(conexao)
-        conexao.execute(_SQL_CRIAR_TABELA_TAREFAS)
-        return _migrar_tarefas(conexao)
+        return preparar_banco(conexao)
 
 
-def salvar_ata(ata: Ata, nome_arquivo_origem: str) -> int:
-    """Grava a ata em `reunioes` e suas tarefas em `tarefas`; devolve o id da ata.
+def salvar_ata(ata: Ata, nome_arquivo_origem: str, transcricao: str | None = None) -> int:
+    """Grava a ata e suas tarefas; devolve o id da ata.
 
-    As duas gravações estão na mesma transação: se as tarefas falharem, a
-    ata também não é gravada.
+    Com `transcricao`, a ata é identificada pelo hash dela: se a mesma
+    transcrição já foi analisada, a ata existente é atualizada (mesmo id) e
+    as tarefas são sincronizadas por `_sincronizar_tarefas`, sem perder
+    status nem vínculos externos. Sem transcrição, toda ata é nova.
+
+    Ata e tarefas são gravadas na mesma transação: se uma parte falhar,
+    nada é gravado.
     """
     inicializar_banco()
     dados = ata.model_dump()
     agora = _agora()
+    hash_atual = _hash_opcional(transcricao)
+    valores = (
+        nome_arquivo_origem,
+        dados["data_reuniao"],
+        _iso(dados["data_reuniao"]),
+        dados["tipo_reuniao"],
+        dados["resumo"],
+        *(json.dumps(dados[campo], ensure_ascii=False) for campo in _CAMPOS_LISTA),
+    )
     with closing(_conectar()) as conexao, conexao:
-        cursor = conexao.execute(
-            """
-            INSERT INTO reunioes (
-                arquivo_origem, data_registro, data_reuniao, data_reuniao_iso,
-                tipo_reuniao, resumo, decisoes, tarefas, riscos, perguntas_abertas
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                nome_arquivo_origem,
-                agora,
-                dados["data_reuniao"],
-                _iso(dados["data_reuniao"]),
-                dados["tipo_reuniao"],
-                dados["resumo"],
-                *(json.dumps(dados[campo], ensure_ascii=False) for campo in _CAMPOS_LISTA),
-            ),
-        )
-        ata_id = cursor.lastrowid
-        _inserir_tarefas(conexao, ata_id, dados["tarefas"], agora)
+        existente = hash_atual and conexao.execute(
+            "SELECT id FROM reunioes WHERE hash_transcricao = ? "
+            "ORDER BY data_registro DESC, id DESC LIMIT 1",
+            (hash_atual,),
+        ).fetchone()
+        if existente:
+            ata_id = existente["id"]
+            conexao.execute(
+                """
+                UPDATE reunioes SET
+                    arquivo_origem = ?, data_reuniao = ?, data_reuniao_iso = ?,
+                    tipo_reuniao = ?, resumo = ?, decisoes = ?, tarefas = ?,
+                    riscos = ?, perguntas_abertas = ?
+                WHERE id = ?
+                """,
+                (*valores, ata_id),
+            )
+            _sincronizar_tarefas(conexao, ata_id, dados["tarefas"], agora)
+        else:
+            cursor = conexao.execute(
+                """
+                INSERT INTO reunioes (
+                    arquivo_origem, data_reuniao, data_reuniao_iso, tipo_reuniao,
+                    resumo, decisoes, tarefas, riscos, perguntas_abertas,
+                    data_registro, hash_transcricao
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (*valores, agora, hash_atual),
+            )
+            ata_id = cursor.lastrowid
+            _inserir_tarefas(conexao, ata_id, dados["tarefas"], agora)
     return ata_id
 
 
@@ -407,14 +607,31 @@ def _linha_para_registro(linha: sqlite3.Row) -> dict:
         "id": linha["id"],
         "data_registro": linha["data_registro"],
         "arquivo_origem": linha["arquivo_origem"],
+        "hash_transcricao": linha["hash_transcricao"],
         "ata": ata,
     }
+
+
+def _uma_por_reuniao(linhas: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    """Só a primeira (a mais recente) de cada transcrição; atas sem hash ficam todas."""
+    vistos = set()
+    unicas = []
+    for linha in linhas:
+        hash_linha = linha["hash_transcricao"]
+        if hash_linha is not None:
+            if hash_linha in vistos:
+                continue
+            vistos.add(hash_linha)
+        unicas.append(linha)
+    return unicas
 
 
 def buscar_atas_por_palavra_chave(palavra: str) -> list[dict]:
     """Devolve os registros cuja ata contém todas as palavras do termo.
 
-    A busca ignora maiúsculas e acentos. Os mais recentes vêm primeiro.
+    A busca ignora maiúsculas e acentos. Os mais recentes vêm primeiro, e
+    cada reunião aparece uma vez só, mesmo que ainda haja atas repetidas da
+    mesma transcrição no banco.
     """
     termos = normalizar(palavra).split()
     if not termos:
@@ -422,6 +639,7 @@ def buscar_atas_por_palavra_chave(palavra: str) -> list[dict]:
     inicializar_banco()
     with closing(_conectar()) as conexao:
         linhas = conexao.execute("SELECT * FROM reunioes ORDER BY id DESC").fetchall()
+    linhas = _uma_por_reuniao(linhas)
     # A normalização de acentos é feita em Python: o LIKE do SQLite só
     # ignora maiúsculas em ASCII, então 'Migração' não casaria com 'migracao'.
     registros = [_linha_para_registro(linha) for linha in linhas]
