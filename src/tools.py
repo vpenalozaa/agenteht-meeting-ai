@@ -4,7 +4,7 @@ import sys
 
 from agents import RunContextWrapper, function_tool
 
-from database import buscar_atas_por_palavra_chave
+from database import buscar_atas_por_palavra_chave, hash_transcricao
 from datas import data_iso, formatar_br
 from guardrails import ContextoAnalise
 
@@ -39,8 +39,13 @@ def _formatar_registro(registro: dict) -> str:
     return "\n".join(linhas)
 
 
-def _buscar_reuniao_anterior(termo: str) -> str:
+def _buscar_reuniao_anterior(termo: str, transcricao_atual: str | None = None) -> str:
+    """Texto devolvido ao modelo. Cada reunião aparece uma vez só, e a própria
+    reunião em análise (mesma transcrição, numa reanálise) fica de fora."""
     registros = buscar_atas_por_palavra_chave(termo)
+    if transcricao_atual:
+        atual = hash_transcricao(transcricao_atual)
+        registros = [r for r in registros if r.get("hash_transcricao") != atual]
     print(
         f"🔎  Consultando histórico: '{termo}' → {len(registros)} reunião(ões)",
         file=sys.stderr,
@@ -72,5 +77,5 @@ def buscar_reuniao_anterior(ctx: RunContextWrapper[ContextoAnalise], termo: str)
     # análise, o próximo recebe o que já foi consultado (ver agent.py).
     consultas = ctx.context.consultas_historico
     if termo not in consultas:
-        consultas[termo] = _buscar_reuniao_anterior(termo)
+        consultas[termo] = _buscar_reuniao_anterior(termo, ctx.context.transcricao)
     return consultas[termo]

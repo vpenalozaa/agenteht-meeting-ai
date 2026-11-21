@@ -345,7 +345,8 @@ def analisar_reuniao(
 
     # A ata já foi gerada; falha ao gravar o histórico não deve descartá-la.
     try:
-        salvar_ata(ata, arquivo_origem)
+        # A transcrição identifica a reunião: reanalisá-la atualiza a mesma ata.
+        salvar_ata(ata, arquivo_origem, transcricao=contexto.transcricao)
     except OSError as erro:
         print(f"⚠️  Não foi possível salvar a ata no histórico: {erro}", file=sys.stderr)
 
