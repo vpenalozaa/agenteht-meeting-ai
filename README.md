@@ -24,12 +24,15 @@ flowchart LR
 
     subgraph AGENTE["Agente (OpenAI Agents SDK + Gemini)"]
         GIN["Guardrail de entrada<br/>é uma reunião?"] --> LLM["Meeting Analyst"]
-        LLM <-->|"tool buscar_reuniao_anterior"| DB[("SQLite<br/>histórico")]
+        LLM <-->|"tool buscar_reuniao_anterior"| DB[("SQLite<br/>reunioes")]
         LLM --> GOUT["Guardrail de saída<br/>responsáveis e prazos válidos?"]
     end
 
     GOUT --> ATA["Ata validada<br/>(Pydantic)"]
     ATA --> DB
+    ATA -->|"mesma transação"| TAREFAS[("SQLite<br/>tarefas + status")]
+    DB -. "ata_id" .- TAREFAS
+    CLI["CLI: tarefas listar<br/>tarefas status"] <--> TAREFAS
     ATA --> HTML["output/ata_*.html"]
     HTML -->|"webhook"| N8N["n8n"]
     N8N --> EMAIL["E-mail"]
@@ -49,6 +52,11 @@ flowchart LR
   reunião (`prazo_data`, ISO `AAAA-MM-DD`). Terminal e HTML mostram os dois:
   `sexta (18/09/2026)`. Sem prazo claro, `prazo_data` fica `null` — a data
   nunca é inventada. Veja [Prazos como datas](#prazos-como-datas).
+- **Tarefas com status:** cada tarefa da ata vira um registro próprio no
+  SQLite (`pendente`, `em_andamento`, `concluida`, `cancelada`), que a CLI
+  lista com filtros (status, responsável, vencidas) e atualiza pelo id. O
+  status é de quem acompanha a tarefa, não do agente. Veja [Tarefas com
+  status](#tarefas-com-status).
 - **Rotação automática de modelos:** com cota diária esgotada ou instabilidade
   persistente, o agente passa para o próximo modelo da lista, levando as
   consultas ao histórico já feitas. Veja [Limites do plano gratuito do
@@ -173,7 +181,17 @@ copy .env.example .env
    python src/main.py samples/teams_exemplo.vtt --data 2026-09-16
    ```
 
-6. **Rode os testes**:
+6. **Acompanhe as tarefas** registradas pelas atas:
+
+   ```powershell
+   python src/main.py tarefas listar
+   python src/main.py tarefas listar --vencidas
+   python src/main.py tarefas status 3 concluida
+   ```
+
+   Veja [Tarefas com status](#tarefas-com-status).
+
+7. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
@@ -349,6 +367,32 @@ GEMINI_MODEL=gemini-3.6-flash
   coluna `data_reuniao_iso`. Bancos antigos são migrados na primeira execução
   (`ALTER TABLE ... ADD COLUMN`), sem perder dados; atas antigas aparecem com
   `prazo_data = null`.
+
+### Tarefas com status
+
+Toda ata salva grava também suas tarefas na tabela `tarefas` (mesma
+transação), com `status` (`pendente` ao nascer), `criada_em`,
+`atualizada_em` e `concluida_em`. A coluna JSON `tarefas` da ata continua
+existindo e é a que a busca no histórico usa. A ata no terminal e no HTML
+não mostra status: ele só aparece na listagem abaixo.
+
+| Comando | O que faz |
+| --- | --- |
+| `python src/main.py tarefas listar` | Lista todas, das com prazo mais próximo às sem prazo |
+| `... listar --status pendente` | Só as com esse status |
+| `... listar --responsavel julia` | Só as desse responsável (ignora maiúsculas e acentos) |
+| `... listar --vencidas` | Só as pendentes ou em andamento com prazo anterior a hoje |
+| `python src/main.py tarefas status 3 concluida` | Muda o status da tarefa #3 |
+
+Os filtros podem ser combinados. Na listagem, cada tarefa mostra o id
+(`#3`), o status, o responsável, o prazo com a data em DD/MM/AAAA, um aviso
+de vencida e a ata de origem. Concluir preenche `concluida_em`; reabrir
+(voltar para `pendente` ou `em_andamento`) limpa a data. Status inválido ou
+id inexistente terminam com erro e código 2, sem alterar nada.
+
+Bancos criados antes desta versão ganham a tabela na primeira execução,
+populada a partir do JSON das atas já salvas (todas como `pendente`). Rodar
+de novo não duplica: só entram atas que ainda não têm tarefas na tabela.
 
 ## Limitações conhecidas
 

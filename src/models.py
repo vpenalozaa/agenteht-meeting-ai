@@ -4,9 +4,24 @@ As descrições de cada campo são enviadas ao modelo de IA como parte do schema
 de saída, então elas funcionam como instrução de preenchimento.
 """
 
+from enum import StrEnum
+
 from pydantic import BaseModel, Field
 
 from datas import data_iso, formatar_br
+
+
+class StatusTarefa(StrEnum):
+    """Estado de uma tarefa registrada no banco.
+
+    Não faz parte da `Tarefa` gerada pelo agente: quem decide o status é
+    quem acompanha a tarefa depois da reunião, não o modelo.
+    """
+
+    PENDENTE = "pendente"
+    EM_ANDAMENTO = "em_andamento"
+    CONCLUIDA = "concluida"
+    CANCELADA = "cancelada"
 
 
 class Decisao(BaseModel):
