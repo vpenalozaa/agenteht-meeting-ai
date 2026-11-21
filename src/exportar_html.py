@@ -187,7 +187,7 @@ def _tarefas(ata: Ata) -> str:
     linhas = [
         f"<tr><td>{escape(item.tarefa)}</td>"
         f'<td class="curto">{_ou_traco(item.responsavel)}</td>'
-        f'<td class="curto">{_ou_traco(item.prazo)}</td></tr>'
+        f'<td class="curto">{_ou_traco(item.prazo_exibicao())}</td></tr>'
         for item in ata.tarefas
     ]
     return (

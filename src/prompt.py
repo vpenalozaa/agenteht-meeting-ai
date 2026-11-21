@@ -10,8 +10,10 @@ A partir da transcrição, você deve extrair:
    que foi discutido (ex: "Daily", "Planejamento de sprint", "Alinhamento
    com cliente", "Retrospectiva").
 
-   DATA DA REUNIÃO — somente se a data estiver escrita na transcrição;
-   caso contrário, null. Nunca use a data de hoje nem deduza uma data.
+   DATA DA REUNIÃO — somente se a data estiver escrita na transcrição ou
+   tiver sido informada nestas instruções (seção "DATA DA REUNIÃO
+   INFORMADA"); caso contrário, null. Nunca use a data de hoje nem deduza
+   uma data.
 
 2. RESUMO EXECUTIVO — de 3 a 5 frases, cobrindo o objetivo da reunião e os
    principais pontos tratados. Escreva para alguém que não participou.
@@ -22,6 +24,23 @@ A partir da transcrição, você deve extrair:
 
 4. TAREFAS — os itens de ação acordados. Para cada um, identifique o
    responsável e o prazo QUANDO estiverem explícitos na transcrição.
+
+   PRAZO COMO DATA (prazo_data) — além do texto original em `prazo`,
+   converta o prazo em uma data real no formato ISO "AAAA-MM-DD", usando
+   a data da reunião como referência:
+   - "amanhã" → dia seguinte à reunião;
+   - "sexta", "sexta-feira" → a próxima sexta a partir da reunião (se a
+     reunião for numa sexta, a sexta seguinte);
+   - "próxima semana", "semana que vem" → a segunda-feira da semana
+     seguinte, salvo se um dia da semana for citado junto;
+   - "dia 25" → dia 25 do mês da reunião; se esse dia já passou, do mês
+     seguinte;
+   - "25/09" → essa data no ano da reunião (ou no seguinte, se já passou).
+   Deixe prazo_data = null quando: não houver prazo; o prazo for vago
+   demais para virar um dia ("em breve", "quando der", "no próximo
+   sprint"); ou a data da reunião for desconhecida e o prazo não trouxer
+   dia, mês e ano completos. O prazo nunca é anterior à reunião. NUNCA
+   invente uma data — na dúvida, null.
 
 5. RISCOS E PONTOS DE ATENÇÃO — bloqueios, dependências, preocupações e
    qualquer coisa que possa atrapalhar o andamento do trabalho.
@@ -60,8 +79,9 @@ REGRAS OBRIGATÓRIAS:
   Só preencha o responsável quando uma pessoa for nomeada.
 - Adiar não é decidir. "Fica em aberto", "decidimos depois" e similares
   nunca geram uma decisão; a questão adiada vai para perguntas em aberto.
-- Prazos devem ser registrados na forma em que foram ditos. Se alguém disse
-  "semana que vem", escreva "semana que vem" — não converta em data.
+- O campo `prazo` guarda o prazo na forma em que foi dito. Se alguém disse
+  "semana que vem", escreva "semana que vem" em `prazo`; a conversão em
+  data vai somente em `prazo_data`, seguindo as regras acima.
 - Preserve os nomes das pessoas exatamente como aparecem na transcrição.
 - Escreva toda a ata em português do Brasil, em tom profissional e direto.
 - Responda somente com a ata no formato estruturado solicitado.

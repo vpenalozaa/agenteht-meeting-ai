@@ -25,7 +25,7 @@ flowchart LR
     subgraph AGENTE["Agente (OpenAI Agents SDK + Gemini)"]
         GIN["Guardrail de entrada<br/>é uma reunião?"] --> LLM["Meeting Analyst"]
         LLM <-->|"tool buscar_reuniao_anterior"| DB[("SQLite<br/>histórico")]
-        LLM --> GOUT["Guardrail de saída<br/>responsáveis existem?"]
+        LLM --> GOUT["Guardrail de saída<br/>responsáveis e prazos válidos?"]
     end
 
     GOUT --> ATA["Ata validada<br/>(Pydantic)"]
@@ -44,6 +44,11 @@ flowchart LR
   falas de ao menos 2 pessoas) antes de gastar cota; na saída, responsável de
   tarefa que não aparece na transcrição vira `null`, em vez de um nome
   inventado. Veja [Guardrails](#guardrails).
+- **Prazos como datas reais:** cada tarefa guarda o prazo como foi dito
+  (`prazo`, ex: "até sexta") e, ao lado, a data calculada a partir da data da
+  reunião (`prazo_data`, ISO `AAAA-MM-DD`). Terminal e HTML mostram os dois:
+  `sexta (18/09/2026)`. Sem prazo claro, `prazo_data` fica `null` — a data
+  nunca é inventada. Veja [Prazos como datas](#prazos-como-datas).
 - **Rotação automática de modelos:** com cota diária esgotada ou instabilidade
   persistente, o agente passa para o próximo modelo da lista, levando as
   consultas ao histórico já feitas. Veja [Limites do plano gratuito do
@@ -160,6 +165,13 @@ copy .env.example .env
    Exemplos incluídos (fictícios): `teams_exemplo.vtt` e
    `teams_exemplo.docx`. Veja [Transcrições do
    Teams](#transcrições-do-teams).
+
+   Se a transcrição não menciona a data da reunião (caso comum no `.vtt`),
+   informe-a com `--data` para os prazos virarem datas:
+
+   ```powershell
+   python src/main.py samples/teams_exemplo.vtt --data 2026-09-16
+   ```
 
 6. **Rode os testes**:
 
@@ -320,7 +332,23 @@ GEMINI_MODEL=gemini-3.6-flash
   sem falas no formato `Nome: fala` de ao menos 2 pessoas).
 - **Saída:** se o modelo atribuir uma tarefa a alguém cujo nome não aparece na
   transcrição (possível alucinação), o responsável é definido como `null` e um
-  aviso é exibido no console. A ata segue e é salva normalmente.
+  aviso é exibido no console. A ata segue e é salva normalmente. Do mesmo
+  jeito, `prazo_data` vira `null` (com aviso) quando não é uma data ISO
+  válida, é anterior à reunião, não tem prazo citado por trás ou não tem base
+  (data da reunião desconhecida e prazo sem dia, mês e ano).
+
+### Prazos como datas
+
+- **Referência:** a data passada em `--data` (AAAA-MM-DD ou DD/MM/AAAA) ou,
+  sem ela, a data escrita na transcrição. A data informada também preenche a
+  data da ata quando a transcrição não a menciona.
+- **Conversão:** o agente recebe a data com o dia da semana e calcula
+  "amanhã", "sexta", "próxima semana" (a segunda seguinte) e "dia 25". Prazos
+  vagos ("em breve", "no próximo sprint") ficam só como texto.
+- **Banco:** `prazo_data` é salvo junto de cada tarefa e a tabela ganhou a
+  coluna `data_reuniao_iso`. Bancos antigos são migrados na primeira execução
+  (`ALTER TABLE ... ADD COLUMN`), sem perder dados; atas antigas aparecem com
+  `prazo_data = null`.
 
 ## Limitações conhecidas
 

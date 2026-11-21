@@ -6,6 +6,7 @@ Uso:
     python src/main.py samples/reuniao_exemplo.txt
     python src/main.py samples/reuniao_exemplo.txt --html
     python src/main.py samples/teams_exemplo.vtt --html
+    python src/main.py samples/teams_exemplo.vtt --data 2026-09-16
     python src/main.py samples/reuniao.mp4 --html
     python src/main.py samples/reuniao.mp4 --retranscrever
 """
@@ -13,12 +14,14 @@ Uso:
 import argparse
 import os
 import sys
+from datetime import date
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
 
 from agent import AgenteError, analisar_reuniao
+from datas import data_iso, interpretar_data
 from exportar_html import salvar_html
 from importar_teams import eh_transcricao_teams, importar_transcricao
 from models import Ata
@@ -80,7 +83,7 @@ def imprimir_ata(ata: Ata) -> None:
         print(f"• {item.tarefa}")
         print(
             f"    👤 {_ou_vazio(item.responsavel, 'sem responsável definido')}"
-            f"    📅 {_ou_vazio(item.prazo, 'sem prazo definido')}"
+            f"    📅 {_ou_vazio(item.prazo_exibicao(), 'sem prazo definido')}"
         )
 
     _titulo(f"⚠️   RISCOS ({len(ata.riscos)})")
@@ -125,6 +128,16 @@ class _ParserPt(argparse.ArgumentParser):
         self.exit(2, f"Erro: {message}\nUse --help para ver as opções.\n")
 
 
+def _data_da_reuniao(texto: str) -> date:
+    """Tipo do argumento --data: "AAAA-MM-DD" ou "DD/MM/AAAA"."""
+    data = data_iso(texto) or interpretar_data(texto)
+    if data is None:
+        raise argparse.ArgumentTypeError(
+            f"data inválida: '{texto}' (use AAAA-MM-DD ou DD/MM/AAAA)"
+        )
+    return data
+
+
 def _criar_parser() -> argparse.ArgumentParser:
     parser = _ParserPt(
         prog="python src/main.py",
@@ -155,6 +168,15 @@ def _criar_parser() -> argparse.ArgumentParser:
         "--retranscrever",
         action="store_true",
         help="transcreve a gravação de novo, mesmo que já exista uma transcrição salva",
+    )
+    parser.add_argument(
+        "--data",
+        type=_data_da_reuniao,
+        metavar="AAAA-MM-DD",
+        help=(
+            "data em que a reunião aconteceu (também aceita DD/MM/AAAA); é a "
+            "referência para converter prazos como \"sexta\" em datas"
+        ),
     )
     parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
     return parser
@@ -237,7 +259,8 @@ def main() -> int:
     print(f"🤖  Analisando {caminho.name}...", flush=True)
 
     try:
-        ata = analisar_reuniao(transcricao, arquivo_origem=caminho.name)
+        extras = {"data_reuniao": args.data} if args.data else {}
+        ata = analisar_reuniao(transcricao, arquivo_origem=caminho.name, **extras)
     except AgenteError as erro:
         print(f"\n❌  {erro}", file=sys.stderr)
         return 1

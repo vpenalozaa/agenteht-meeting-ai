@@ -2,16 +2,20 @@
 
 - Entrada: o texto parece uma transcrição de reunião? (tamanho + falas)
 - Saída: cada responsável de tarefa aparece mesmo na transcrição? Se não,
-  o campo vira null (com aviso no console) em vez de descartar a ata.
+  o campo vira null (com aviso no console) em vez de descartar a ata. O
+  mesmo vale para `prazo_data`: data fora do formato ISO, inexistente,
+  anterior à reunião ou sem base no texto vira null.
 
 As verificações ficam em funções puras (`verificar_transcricao`,
-`responsaveis_ausentes`, `corrigir_responsaveis`) e os guardrails do SDK só
+`responsaveis_ausentes`, `corrigir_responsaveis`, `corrigir_prazos`) e os
+guardrails do SDK só
 as adaptam, o que mantém tudo testável sem chamar a API.
 """
 
 import re
 import sys
 from dataclasses import dataclass, field
+from datetime import date
 
 from agents import (
     Agent,
@@ -22,8 +26,9 @@ from agents import (
     output_guardrail,
 )
 
-from models import Ata
+from models import Ata, Tarefa
 from database import normalizar
+from datas import data_iso, interpretar_data
 
 MIN_CARACTERES = 100
 MIN_FALAS = 3
@@ -63,10 +68,13 @@ class ContextoAnalise:
     `transcricao` é o texto original, para o guardrail de saída.
     `consultas_historico` guarda termo → resultado de cada busca já feita,
     para um modelo de fallback não repetir as consultas do anterior.
+    `data_reuniao` é a data informada por quem rodou a análise (--data), se
+    houver; é a referência para calcular e validar os prazos.
     """
 
     transcricao: str
     consultas_historico: dict[str, str] = field(default_factory=dict)
+    data_reuniao: date | None = None
 
 
 def _parece_falante(nome: str) -> bool:
@@ -162,6 +170,52 @@ def corrigir_responsaveis(ata: Ata, transcricao: str) -> list[str]:
     return ausentes
 
 
+def data_de_referencia(ata: Ata, informada: date | None = None) -> date | None:
+    """Data da reunião usada para os prazos: a informada ou a escrita na ata."""
+    return informada or interpretar_data(ata.data_reuniao)
+
+
+def _motivo_prazo_invalido(tarefa: Tarefa, referencia: date | None) -> str | None:
+    """Por que `prazo_data` não pode ser mantido, ou None se está correto."""
+    data = data_iso(tarefa.prazo_data)
+    if data is None:
+        return "não é uma data válida no formato AAAA-MM-DD"
+    if not (tarefa.prazo or "").strip():
+        return "a tarefa não tem prazo citado na reunião"
+    if referencia is None:
+        # Sem a data da reunião, só uma data completa escrita no próprio
+        # prazo é confiável; qualquer cálculo relativo seria suposição.
+        if interpretar_data(tarefa.prazo) != data:
+            return "a data da reunião é desconhecida e o prazo não traz a data completa"
+        return None
+    if data < referencia:
+        return "é anterior à data da reunião"
+    return None
+
+
+def corrigir_prazos(ata: Ata, data_reuniao: date | None = None) -> list[str]:
+    """Define como null os `prazo_data` inválidos, na própria ata.
+
+    Devolve uma descrição de cada data removida (lista vazia se nada mudou).
+    """
+    referencia = data_de_referencia(ata, data_reuniao)
+    removidos = []
+    for tarefa in ata.tarefas:
+        if tarefa.prazo_data is None:
+            continue
+        motivo = _motivo_prazo_invalido(tarefa, referencia)
+        if motivo:
+            removidos.append(f"'{tarefa.prazo_data}' ({tarefa.tarefa}): {motivo}")
+            tarefa.prazo_data = None
+    return removidos
+
+
+def mensagem_prazos_invalidos(removidos: list[str]) -> str:
+    """Aviso de console para os prazos anulados."""
+    linhas = "\n".join(f"   • {item}" for item in removidos)
+    return f"⚠️  Prazo(s) em data descartado(s) — campo definido como null:\n{linhas}"
+
+
 def _texto_da_entrada(entrada: str | list[TResponseInputItem]) -> str:
     if isinstance(entrada, str):
         return entrada
@@ -190,13 +244,17 @@ def validar_saida(
     agent: Agent[ContextoAnalise],
     ata: Ata,
 ) -> GuardrailFunctionOutput:
-    """Anula responsáveis que não aparecem na transcrição original.
+    """Anula responsáveis ausentes da transcrição e `prazo_data` inválidos.
 
-    Nunca reprova a execução: um nome inventado é corrigido para null, com
-    aviso no console, e a ata segue (e é salva) normalmente. A correção é
-    feita no próprio objeto `ata`, que é o `final_output` da execução.
+    Nunca reprova a execução: um nome ou data inventados são corrigidos para
+    null, com aviso no console, e a ata segue (e é salva) normalmente. A
+    correção é feita no próprio objeto `ata`, que é o `final_output` da
+    execução. `output_info` traz os responsáveis removidos.
     """
     removidos = corrigir_responsaveis(ata, ctx.context.transcricao)
     if removidos:
         print(mensagem_responsaveis_ausentes(removidos), file=sys.stderr, flush=True)
+    prazos_removidos = corrigir_prazos(ata, ctx.context.data_reuniao)
+    if prazos_removidos:
+        print(mensagem_prazos_invalidos(prazos_removidos), file=sys.stderr, flush=True)
     return GuardrailFunctionOutput(output_info=removidos, tripwire_triggered=False)
