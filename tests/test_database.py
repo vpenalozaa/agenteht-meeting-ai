@@ -31,8 +31,8 @@ def test_inicializar_banco_cria_arquivo_e_tabela():
     with sqlite3.connect(database.DB_PATH) as conexao:
         colunas = {linha[1] for linha in conexao.execute("PRAGMA table_info(reunioes)")}
     assert colunas == {
-        "id", "arquivo_origem", "data_registro", "data_reuniao", "tipo_reuniao",
-        "resumo", "decisoes", "tarefas", "riscos", "perguntas_abertas",
+        "id", "arquivo_origem", "data_registro", "data_reuniao", "data_reuniao_iso",
+        "tipo_reuniao", "resumo", "decisoes", "tarefas", "riscos", "perguntas_abertas",
     }
 
 

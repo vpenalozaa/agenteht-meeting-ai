@@ -6,6 +6,8 @@ de saída, então elas funcionam como instrução de preenchimento.
 
 from pydantic import BaseModel, Field
 
+from datas import data_iso, formatar_br
+
 
 class Decisao(BaseModel):
     """Uma decisão efetivamente tomada durante a reunião."""
@@ -38,8 +40,29 @@ class Tarefa(BaseModel):
         default=None,
         description="Prazo da tarefa como foi dito na reunião, preservando a forma "
         "original (ex: '12/03', 'sexta-feira', 'semana que vem'). Deixe null se "
-        "nenhum prazo foi mencionado. Não converta prazos vagos em datas.",
+        "nenhum prazo foi mencionado. Este campo guarda o texto original; a "
+        "data calculada vai em prazo_data.",
     )
+    prazo_data: str | None = Field(
+        default=None,
+        description="O prazo convertido em data real, no formato ISO 'AAAA-MM-DD', "
+        "calculado a partir da data da reunião (ex: reunião em 2026-09-16, "
+        "quarta-feira, e prazo 'sexta' → '2026-09-18'). Deixe null se não houver "
+        "prazo, se o prazo for vago demais para virar um dia ('em breve', 'quando "
+        "der') ou se a data da reunião for desconhecida e o prazo não trouxer dia, "
+        "mês e ano. Nunca invente uma data.",
+    )
+
+    def prazo_exibicao(self) -> str | None:
+        """Prazo para exibir: o texto original com a data ao lado, ex.
+        'sexta-feira (18/09/2026)'. None se não houver prazo."""
+        data = data_iso(self.prazo_data)
+        if data is None:
+            return self.prazo
+        data_br = formatar_br(data)
+        if not self.prazo or self.prazo.strip() == data_br:
+            return data_br
+        return f"{self.prazo} ({data_br})"
 
 
 class Risco(BaseModel):

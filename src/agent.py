@@ -9,7 +9,8 @@ uma `Ata` validada pelo próprio SDK (`output_type=Ata`). Dois guardrails
 chamada ao modelo e anulam (com aviso) responsáveis ausentes da transcrição.
 Se um modelo fica sem cota diária ou segue instável depois dos retries, o
 agente passa para o próximo da lista de fallback, levando junto as consultas
-ao histórico já feitas.
+ao histórico já feitas. Quando a data da reunião é informada (--data), ela
+entra nas instruções como referência para converter prazos em datas.
 """
 
 import math
@@ -17,6 +18,7 @@ import os
 import re
 import sys
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 import openai
@@ -43,6 +45,7 @@ from guardrails import (
     validar_entrada,
     validar_saida,
 )
+from datas import descrever_data, formatar_br
 from models import Ata
 from prompt import SYSTEM_PROMPT
 from database import salvar_ata
@@ -218,32 +221,43 @@ def tentar_modelos[T](executar: Callable[[str], T], tarefa: str = "gerar a ata")
     raise _erro_todos_os_modelos(falhas, tarefa) from ultimo_erro
 
 
-def _instrucoes(consultas_historico: dict[str, str]) -> str:
-    """SYSTEM_PROMPT mais as buscas no histórico já feitas por um modelo anterior.
+def _instrucoes(
+    consultas_historico: dict[str, str], data_reuniao: date | None = None
+) -> str:
+    """SYSTEM_PROMPT mais a data informada da reunião e as buscas no histórico
+    já feitas por um modelo anterior.
 
     Na troca de modelo a execução recomeça do zero, sem a conversa do modelo
     que falhou. Entregar os resultados já obtidos evita que o novo modelo
     gaste chamadas repetindo as mesmas buscas.
     """
-    if not consultas_historico:
+    if not consultas_historico and data_reuniao is None:
         return SYSTEM_PROMPT
-    blocos = [
-        f'Busca por "{termo}":\n{resultado}'
-        for termo, resultado in consultas_historico.items()
-    ]
-    return "\n\n".join(
-        [
-            SYSTEM_PROMPT.rstrip(),
+    partes = [SYSTEM_PROMPT.rstrip()]
+    if data_reuniao is not None:
+        partes += [
+            "DATA DA REUNIÃO INFORMADA:",
+            f"A reunião aconteceu em {descrever_data(data_reuniao)}. Use esta data "
+            "em data_reuniao e como referência para calcular prazo_data.",
+        ]
+    if consultas_historico:
+        partes += [
             "CONSULTAS AO HISTÓRICO JÁ FEITAS NESTA ANÁLISE:",
             "Os resultados abaixo já foram obtidos com `buscar_reuniao_anterior`. "
             "Use-os como contexto e não repita essas buscas.",
-            *blocos,
+            *(
+                f'Busca por "{termo}":\n{resultado}'
+                for termo, resultado in consultas_historico.items()
+            ),
         ]
-    )
+    return "\n\n".join(partes)
 
 
 def _criar_agente(
-    api_key: str, modelo: str, consultas_historico: dict[str, str]
+    api_key: str,
+    modelo: str,
+    consultas_historico: dict[str, str],
+    data_reuniao: date | None = None,
 ) -> Agent[ContextoAnalise]:
     client = openai.AsyncOpenAI(
         api_key=api_key,
@@ -254,7 +268,7 @@ def _criar_agente(
         name="Analista de Reuniões",
         # Fixadas na criação: só entram as consultas de modelos anteriores, não
         # as que este modelo fizer (essas ele já vê na própria conversa).
-        instructions=_instrucoes(consultas_historico),
+        instructions=_instrucoes(consultas_historico, data_reuniao),
         model=OpenAIChatCompletionsModel(model=modelo, openai_client=client),
         model_settings=ModelSettings(
             retry=ModelRetrySettings(
@@ -276,7 +290,9 @@ def _executar(api_key: str, modelo: str, contexto: ContextoAnalise) -> RunResult
     """
     try:
         return Runner.run_sync(
-            _criar_agente(api_key, modelo, dict(contexto.consultas_historico)),
+            _criar_agente(
+                api_key, modelo, dict(contexto.consultas_historico), contexto.data_reuniao
+            ),
             contexto.transcricao,
             context=contexto,
             max_turns=MAX_TURNOS,
@@ -303,21 +319,29 @@ def _executar(api_key: str, modelo: str, contexto: ContextoAnalise) -> RunResult
         raise AgenteError(f"Falha na execução do agente: {erro}") from erro
 
 
-def analisar_reuniao(transcricao: str, arquivo_origem: str = "<sem arquivo>") -> Ata:
+def analisar_reuniao(
+    transcricao: str,
+    arquivo_origem: str = "<sem arquivo>",
+    data_reuniao: date | None = None,
+) -> Ata:
     """Analisa a transcrição de uma reunião, salva no histórico e devolve a ata.
 
     Tenta os modelos em ordem (GEMINI_MODEL, depois MODELOS_FALLBACK) e só
     passa para o próximo quando o atual está sem cota diária ou continua
     indisponível depois de todos os retries. O novo modelo recomeça a análise,
     mas recebe as buscas no histórico que o anterior já fez. `arquivo_origem`
-    só identifica a ata no histórico local.
+    só identifica a ata no histórico local. `data_reuniao`, se informada, é a
+    referência para os prazos e preenche a data da ata quando a transcrição
+    não a menciona.
     """
     api_key = carregar_api_key()
     # Um contexto só para todos os modelos: carrega as consultas ao histórico.
-    contexto = ContextoAnalise(transcricao=transcricao.strip())
+    contexto = ContextoAnalise(transcricao=transcricao.strip(), data_reuniao=data_reuniao)
     resultado = tentar_modelos(lambda modelo: _executar(api_key, modelo, contexto))
 
     ata = resultado.final_output_as(Ata, raise_if_incorrect_type=True)
+    if data_reuniao is not None and not ata.data_reuniao:
+        ata.data_reuniao = formatar_br(data_reuniao)
 
     # A ata já foi gerada; falha ao gravar o histórico não deve descartá-la.
     try:

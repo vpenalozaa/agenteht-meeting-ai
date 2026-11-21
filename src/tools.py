@@ -5,6 +5,7 @@ import sys
 from agents import RunContextWrapper, function_tool
 
 from database import buscar_atas_por_palavra_chave
+from datas import data_iso, formatar_br
 from guardrails import ContextoAnalise
 
 # Limita o texto devolvido ao modelo: só as reuniões mais recentes.
@@ -27,10 +28,13 @@ def _formatar_registro(registro: dict) -> str:
     for decisao in ata.get("decisoes", []):
         linhas.append(f"  Decisão: {decisao.get('decisao', '')}")
     for tarefa in ata.get("tarefas", []):
+        prazo = tarefa.get("prazo") or "não definido"
+        if data := data_iso(tarefa.get("prazo_data")):
+            prazo += f" ({formatar_br(data)})"
         linhas.append(
             f"  Tarefa: {tarefa.get('tarefa', '')} "
             f"(responsável: {tarefa.get('responsavel') or 'não definido'}, "
-            f"prazo: {tarefa.get('prazo') or 'não definido'})"
+            f"prazo: {prazo})"
         )
     return "\n".join(linhas)
 
