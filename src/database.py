@@ -1237,3 +1237,49 @@ def tarefas_com_cartao_e_prazo(ata_id: int) -> list[int]:
                 (ata_id,),
             ).fetchall()
         ]
+
+
+def nomes_de_responsaveis() -> list[str]:
+    """Responsáveis distintos de todas as tarefas (para anonimizar o histórico)."""
+    inicializar_banco()
+    with closing(_conectar()) as conexao:
+        return [
+            linha[0]
+            for linha in conexao.execute(
+                "SELECT DISTINCT responsavel FROM tarefas "
+                "WHERE responsavel IS NOT NULL AND TRIM(responsavel) != '' ORDER BY 1"
+            ).fetchall()
+        ]
+
+
+def outras_atas_do_arquivo(ata_id: int, arquivo_origem: str) -> int:
+    """Quantas OUTRAS atas vêm de um arquivo com o mesmo nome base (sem extensão)."""
+    base = Path(arquivo_origem).stem
+    inicializar_banco()
+    with closing(_conectar()) as conexao:
+        linhas = conexao.execute(
+            "SELECT arquivo_origem FROM reunioes WHERE id != ?", (ata_id,)
+        ).fetchall()
+    return sum(1 for linha in linhas if Path(linha[0]).stem == base)
+
+
+def excluir_ata(ata_id: int) -> list[tuple[int, str | None]]:
+    """Apaga a ata e, em cascata, as tarefas dela, numa transação.
+
+    Devolve [(tarefa_id, trello_card_id)] das tarefas apagadas. A tabela de
+    auditoria não é tocada (é append-only).
+    """
+    inicializar_banco()
+    with closing(_conectar()) as conexao, conexao:
+        if conexao.execute("SELECT 1 FROM reunioes WHERE id = ?", (ata_id,)).fetchone() is None:
+            raise AtaNaoEncontradaError(f"Ata {ata_id} não encontrada.")
+        tarefas = [
+            (linha["id"], linha["trello_card_id"])
+            for linha in conexao.execute(
+                "SELECT id, trello_card_id FROM tarefas WHERE ata_id = ? ORDER BY posicao",
+                (ata_id,),
+            ).fetchall()
+        ]
+        conexao.execute("DELETE FROM tarefas WHERE ata_id = ?", (ata_id,))
+        conexao.execute("DELETE FROM reunioes WHERE id = ?", (ata_id,))
+    return tarefas

@@ -71,3 +71,7 @@ data/*.db
 # Mapeamento real responsável → e-mail do follow-up (dados pessoais); só o
 # config/responsaveis.exemplo.json, com dados fictícios, é versionado
 config/responsaveis.json
+
+# Termos sensíveis reais da anonimização (nomes de clientes, projetos...); só
+# o config/termos_sensiveis.exemplo.txt, com termos fictícios, é versionado
+config/termos_sensiveis.txt

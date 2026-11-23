@@ -6,6 +6,10 @@
   mesmo vale para `prazo_data`: data fora do formato ISO, inexistente,
   anterior à reunião ou sem base no texto vira null.
 
+Com a anonimização ligada (anonimizacao.py), o modelo recebe o texto com
+marcadores; a entrada é validada sobre a transcrição original e a saída tem
+os valores reais restaurados ANTES das correções acima.
+
 As verificações ficam em funções puras (`verificar_transcricao`,
 `responsaveis_ausentes`, `corrigir_responsaveis`, `corrigir_prazos`) e os
 guardrails do SDK só
@@ -70,11 +74,23 @@ class ContextoAnalise:
     para um modelo de fallback não repetir as consultas do anterior.
     `data_reuniao` é a data informada por quem rodou a análise (--data), se
     houver; é a referência para calcular e validar os prazos.
+    `anonimizador` (anonimizacao.Anonimizador) existe só com a anonimização
+    ligada: o modelo recebe `transcricao_anonimizada`, e o mapeamento para os
+    valores reais fica só nele, na memória.
     """
 
     transcricao: str
     consultas_historico: dict[str, str] = field(default_factory=dict)
     data_reuniao: date | None = None
+    anonimizador: object | None = field(default=None, repr=False)
+    transcricao_anonimizada: str | None = field(default=None, repr=False)
+
+    @property
+    def texto_para_o_modelo(self) -> str:
+        """O que sai da máquina: o texto anonimizado, se houver, ou o original."""
+        if self.anonimizador is not None and self.transcricao_anonimizada is not None:
+            return self.transcricao_anonimizada
+        return self.transcricao
 
 
 def _parece_falante(nome: str) -> bool:
@@ -233,8 +249,16 @@ def validar_entrada(
     agent: Agent[ContextoAnalise],
     entrada: str | list[TResponseInputItem],
 ) -> GuardrailFunctionOutput:
-    """Bloqueia, antes de qualquer chamada ao modelo, textos que não são reunião."""
-    motivo = verificar_transcricao(_texto_da_entrada(entrada))
+    """Bloqueia, antes de qualquer chamada ao modelo, textos que não são reunião.
+
+    Com a anonimização ligada, valida a transcrição original: no texto
+    enviado, "Ana: fala" virou "[PESSOA_1]: fala", que não tem cara de fala.
+    """
+    if ctx.context.anonimizador is not None:
+        texto = ctx.context.transcricao
+    else:
+        texto = _texto_da_entrada(entrada)
+    motivo = verificar_transcricao(texto)
     return GuardrailFunctionOutput(output_info=motivo, tripwire_triggered=motivo is not None)
 
 
@@ -244,13 +268,26 @@ def validar_saida(
     agent: Agent[ContextoAnalise],
     ata: Ata,
 ) -> GuardrailFunctionOutput:
-    """Anula responsáveis ausentes da transcrição e `prazo_data` inválidos.
+    """Restaura os dados anonimizados e anula responsáveis ausentes da
+    transcrição e `prazo_data` inválidos.
 
-    Nunca reprova a execução: um nome ou data inventados são corrigidos para
-    null, com aviso no console, e a ata segue (e é salva) normalmente. A
-    correção é feita no próprio objeto `ata`, que é o `final_output` da
-    execução. `output_info` traz os responsáveis removidos.
+    Com a anonimização ligada, primeiro troca os marcadores pelos valores
+    reais em todos os campos da ata; marcador desconhecido fica como está,
+    com aviso (sem valor nenhum). Nunca reprova a execução: um nome ou data
+    inventados são corrigidos para null, com aviso no console, e a ata segue
+    (e é salva) normalmente. Tudo é feito no próprio objeto `ata`, que é o
+    `final_output` da execução. `output_info` traz os responsáveis removidos.
     """
+    anonimizador = ctx.context.anonimizador
+    if anonimizador is not None:
+        desconhecidos = anonimizador.restaurar_modelo(ata)
+        if desconhecidos:
+            print(
+                f"⚠️  O modelo devolveu {len(desconhecidos)} marcador(es) sem correspondência "
+                f"({', '.join(sorted(desconhecidos))}); o texto foi mantido como veio.",
+                file=sys.stderr,
+                flush=True,
+            )
     removidos = corrigir_responsaveis(ata, ctx.context.transcricao)
     if removidos:
         print(mensagem_responsaveis_ausentes(removidos), file=sys.stderr, flush=True)

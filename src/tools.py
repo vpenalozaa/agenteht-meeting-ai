@@ -4,7 +4,13 @@ import sys
 
 from agents import RunContextWrapper, function_tool
 
-from database import buscar_atas_por_palavra_chave, hash_transcricao
+from anonimizacao import participantes
+from database import (
+    buscar_atas_por_palavra_chave,
+    fonte_da_transcricao,
+    hash_transcricao,
+    nomes_de_responsaveis,
+)
 from datas import data_iso, formatar_br
 from guardrails import ContextoAnalise
 
@@ -39,11 +45,46 @@ def _formatar_registro(registro: dict) -> str:
     return "\n".join(linhas)
 
 
-def _buscar_reuniao_anterior(termo: str, transcricao_atual: str | None = None) -> str:
+def _falantes_da_reuniao(registro: dict) -> list[str]:
+    """Participantes da reunião antiga, lidos da transcrição salva (se ainda existir)."""
+    fonte = fonte_da_transcricao(registro.get("arquivo_origem") or "")
+    if fonte is None:
+        return []
+    try:
+        return participantes(fonte.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
+def _proteger(texto: str, registros: list[dict], anonimizador) -> str:
+    """Anonimiza o resultado com o mesmo mapeamento da transcrição.
+
+    Antes, registra como pessoas os responsáveis de todas as atas do banco e
+    os falantes das reuniões devolvidas: assim os nomes das atas antigas
+    também viram marcadores (novos, quando ainda não existiam).
+    """
+    nomes = list(nomes_de_responsaveis())
+    for registro in registros:
+        nomes += _falantes_da_reuniao(registro)
+    anonimizador.registrar_pessoas(nomes)
+    anonimizador.consultas_historico += 1
+    return anonimizador.anonimizar(texto, historico=True)
+
+
+def _buscar_reuniao_anterior(
+    termo: str, transcricao_atual: str | None = None, anonimizador=None
+) -> str:
     """Texto devolvido ao modelo. Cada reunião aparece uma vez só, a própria
     reunião em análise (mesma transcrição, numa reanálise) fica de fora, e só
-    entram atas aprovadas: rascunho e rejeitada não são memória do agente."""
-    registros = buscar_atas_por_palavra_chave(termo)
+    entram atas aprovadas: rascunho e rejeitada não são memória do agente.
+
+    Com a anonimização ligada, o termo pedido pelo modelo (que pode ter
+    marcadores) é traduzido para os valores reais antes da busca local, e o
+    resultado volta anonimizado: dados reais de outras reuniões não saem da
+    máquina.
+    """
+    termo_real = anonimizador.restaurar(termo) if anonimizador is not None else termo
+    registros = buscar_atas_por_palavra_chave(termo_real)
     if transcricao_atual:
         atual = hash_transcricao(transcricao_atual)
         registros = [r for r in registros if r.get("hash_transcricao") != atual]
@@ -53,13 +94,17 @@ def _buscar_reuniao_anterior(termo: str, transcricao_atual: str | None = None) -
         flush=True,
     )
     if not registros:
-        return f"Nenhuma reunião anterior no histórico menciona '{termo}'."
+        texto = f"Nenhuma reunião anterior no histórico menciona '{termo}'."
+        return _proteger(texto, [], anonimizador) if anonimizador is not None else texto
     cabecalho = (
         f"{len(registros)} reunião(ões) anterior(es) mencionam '{termo}'. "
         f"Mais recentes primeiro (até {MAX_REUNIOES}):"
     )
-    corpo = [_formatar_registro(r) for r in registros[:MAX_REUNIOES]]
-    return "\n".join([cabecalho, *corpo])
+    usados = registros[:MAX_REUNIOES]
+    texto = "\n".join([cabecalho, *(_formatar_registro(r) for r in usados)])
+    if anonimizador is not None:
+        return _proteger(texto, usados, anonimizador)
+    return texto
 
 
 @function_tool
@@ -78,5 +123,7 @@ def buscar_reuniao_anterior(ctx: RunContextWrapper[ContextoAnalise], termo: str)
     # análise, o próximo recebe o que já foi consultado (ver agent.py).
     consultas = ctx.context.consultas_historico
     if termo not in consultas:
-        consultas[termo] = _buscar_reuniao_anterior(termo, ctx.context.transcricao)
+        consultas[termo] = _buscar_reuniao_anterior(
+            termo, ctx.context.transcricao, ctx.context.anonimizador
+        )
     return consultas[termo]

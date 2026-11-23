@@ -9,6 +9,7 @@ Uso:
     python src/main.py samples/teams_exemplo.vtt --data 2026-09-16
     python src/main.py samples/reuniao.mp4 --html
     python src/main.py samples/reuniao.mp4 --retranscrever
+    python src/main.py samples/reuniao_exemplo.txt --anonimizar   # mascara dados pessoais
 
 Tarefas registradas (com status):
     python src/main.py tarefas listar
@@ -42,6 +43,11 @@ Revisão humana (com AGENTEHT_REVISAO=1, o padrão, a ata nasce rascunho):
 Auditoria (log append-only com cadeia de hashes):
     python src/main.py auditoria listar --evento ata_aprovada --limite 50
     python src/main.py auditoria verificar
+
+Privacidade (retenção e exclusão):
+    python src/main.py limpar-dados                   # só simula
+    python src/main.py limpar-dados --aplicar         # apaga o que passou do prazo
+    python src/main.py atas excluir 12 --confirmar    # apaga a ata a pedido do titular
 """
 
 import argparse
@@ -56,7 +62,9 @@ import requests
 from dotenv import load_dotenv
 
 from agent import AgenteError, analisar_reuniao
+import anonimizacao
 import auditoria
+import privacidade
 import revisao
 import trello
 from database import (
@@ -186,6 +194,7 @@ COMANDO_TRELLO = "trello"
 COMANDO_FOLLOWUP = "followup"
 COMANDO_ATAS = "atas"
 COMANDO_AUDITORIA = "auditoria"
+COMANDO_LIMPAR = "limpar-dados"
 
 # Liga o envio ao Trello depois de gerar cada ata (o mesmo que --trello).
 VAR_ENVIO_AUTOMATICO = "TRELLO_ENVIO_AUTOMATICO"
@@ -239,7 +248,8 @@ def _criar_parser() -> argparse.ArgumentParser:
             f"Para o Trello: python src/main.py {COMANDO_TRELLO} --help. "
             f"Para cobrar tarefas vencidas: python src/main.py {COMANDO_FOLLOWUP} --help. "
             f"Para revisar atas: python src/main.py {COMANDO_ATAS} --help. "
-            f"Para a auditoria: python src/main.py {COMANDO_AUDITORIA} --help"
+            f"Para a auditoria: python src/main.py {COMANDO_AUDITORIA} --help. "
+            f"Para expurgar dados antigos: python src/main.py {COMANDO_LIMPAR} --help"
         ),
     )
     # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
@@ -280,8 +290,25 @@ def _criar_parser() -> argparse.ArgumentParser:
             f"(também ligado por {VAR_ENVIO_AUTOMATICO}=1 no .env)"
         ),
     )
+    parser.add_argument(
+        "--anonimizar",
+        action="store_true",
+        help=(
+            "troca e-mails, telefones, CPFs, CNPJs, nomes dos participantes e termos de "
+            "config/termos_sensiveis.txt por marcadores antes de enviar o texto ao Gemini "
+            f"(também ligado por {anonimizacao.VAR_ANONIMIZAR}=1 no .env)"
+        ),
+    )
     parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
     return parser
+
+
+AVISO_ANONIMIZACAO_GRAVACAO = (
+    "⚠️  Anonimização com gravação de áudio ou vídeo: a transcrição é feita pelo "
+    "Gemini sobre o ARQUIVO ORIGINAL (vozes e nomes ditos na gravação), ou já foi "
+    "feita assim, se vier do cache. A anonimização vale só para a análise do texto "
+    "transcrito, não para a transcrição."
+)
 
 
 def _envio_automatico_ligado(flag: bool) -> bool:
@@ -393,6 +420,8 @@ def main() -> int:
         return comando_atas(sys.argv[2:])
     if _eh_comando(sys.argv[1:], COMANDO_AUDITORIA):
         return comando_auditoria(sys.argv[2:])
+    if _eh_comando(sys.argv[1:], COMANDO_LIMPAR):
+        return comando_limpar_dados(sys.argv[2:])
 
     args = _criar_parser().parse_args()
 
@@ -400,6 +429,7 @@ def main() -> int:
     if not caminho.is_file():
         print(f"Arquivo não encontrado: {caminho}", file=sys.stderr)
         return 2
+    anonimizar = args.anonimizar or anonimizacao.anonimizacao_ligada()
 
     if caminho.suffix.lower() == ".txt":
         try:
@@ -419,6 +449,8 @@ def main() -> int:
             return 1
     else:
         # Gravação da reunião: transcreve (ou reaproveita a transcrição salva).
+        if anonimizar:
+            print(AVISO_ANONIMIZACAO_GRAVACAO, file=sys.stderr, flush=True)
         try:
             transcricao = obter_transcricao(caminho, retranscrever=args.retranscrever)
         except AgenteError as erro:
@@ -429,6 +461,8 @@ def main() -> int:
 
     try:
         extras = {"data_reuniao": args.data} if args.data else {}
+        if anonimizar:
+            extras["anonimizar"] = True
         ata = analisar_reuniao(transcricao, arquivo_origem=caminho.name, **extras)
     except AgenteError as erro:
         print(f"\n❌  {erro}", file=sys.stderr)
@@ -1151,6 +1185,20 @@ def _criar_parser_atas() -> argparse.ArgumentParser:
         "--por", metavar="NOME", help="quem rejeitou (padrão: o usuário do sistema)"
     )
     _ajuda(rejeitar)
+
+    excluir = _subcomando(
+        comandos, COMANDO_ATAS, "excluir", "apaga a ata a pedido do titular (exige --confirmar)",
+        (
+            "Direito de exclusão: faz backup do banco, apaga a ata e as tarefas dela, arquiva "
+            "os cartões no Trello e apaga os HTMLs e a transcrição em cache da ata. Sem "
+            "--confirmar, só mostra o que seria apagado."
+        ),
+    )
+    excluir.add_argument("id", type=_id_ata, help="número da ata, como na listagem")
+    excluir.add_argument(
+        "--confirmar", action="store_true", help="apaga de verdade (sem isso, nada muda)"
+    )
+    _ajuda(excluir)
     return parser
 
 
@@ -1253,14 +1301,54 @@ def _atas_rejeitar(args: argparse.Namespace) -> int:
     return 0
 
 
+def _atas_excluir(args: argparse.Namespace) -> int:
+    resultado = privacidade.excluir_ata(args.id, confirmar=args.confirmar)
+    if not resultado.aplicado:
+        _titulo(f"🗑️  EXCLUSÃO DA ATA #{resultado.ata_id} — simulação (nada foi apagado)")
+    else:
+        _titulo(f"🗑️  ATA #{resultado.ata_id} EXCLUÍDA")
+        print(f"💾  Backup do banco antes da exclusão: {resultado.backup}")
+    verbo = "Apagadas" if resultado.aplicado else "Seriam apagadas"
+    print(f"{verbo}: a ata #{resultado.ata_id} ({resultado.arquivo_origem}) e {resultado.tarefas} tarefa(s)")
+    if resultado.cartoes:
+        if resultado.aplicado:
+            print(
+                f"Cartões no Trello: {resultado.cartoes_arquivados} de "
+                f"{len(resultado.cartoes)} arquivado(s)"
+            )
+        else:
+            print(f"Cartões no Trello a arquivar: {len(resultado.cartoes)}")
+    for rotulo, lista in (("HTMLs", resultado.htmls), ("Transcrição em cache", resultado.transcricoes)):
+        if lista:
+            print(f"{rotulo}: {', '.join(p.name for p in lista)}")
+    for aviso in resultado.avisos:
+        print(f"⚠️  {aviso}", file=sys.stderr)
+    print()
+    if not resultado.aplicado:
+        print(
+            f"Para excluir de verdade: python src/main.py {COMANDO_ATAS} excluir "
+            f"{resultado.ata_id} --confirmar"
+        )
+        print()
+        return 2
+    print(
+        "ℹ️  O backup acima ainda contém a ata; ele sai pelo limpar-dados quando passar do "
+        f"prazo de retenção ({privacidade.VAR_RETENCAO_BACKUPS_DIAS}) e não estiver entre "
+        f"os {privacidade.BACKUPS_SEMPRE_MANTIDOS} mais recentes."
+    )
+    print()
+    return 0
+
+
 def comando_atas(argumentos: list[str]) -> int:
-    """`python src/main.py atas listar|ver|aprovar|rejeitar ...`."""
+    """`python src/main.py atas listar|ver|aprovar|rejeitar|excluir ...`."""
     args = _criar_parser_atas().parse_args(argumentos)
     executar = {
         "listar": _atas_listar,
         "ver": _atas_ver,
         "aprovar": _atas_aprovar,
         "rejeitar": _atas_rejeitar,
+        "excluir": _atas_excluir,
     }[args.comando]
     try:
         return executar(args)
@@ -1363,6 +1451,96 @@ def comando_auditoria(argumentos: list[str]) -> int:
     except (sqlite3.Error, OSError) as erro:
         print(f"❌  Erro no banco: {erro}", file=sys.stderr)
         return 1
+
+
+
+# ── Retenção: limpar-dados ────────────────────────────────────────────────
+
+
+def _criar_parser_limpar() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog=f"python src/main.py {COMANDO_LIMPAR}",
+        description=(
+            "Expurga dados antigos: transcrições em cache e HTMLs com mais de "
+            f"{privacidade.VAR_RETENCAO_DIAS} dias (padrão {privacidade.RETENCAO_PADRAO_DIAS}) "
+            f"e backups com mais de {privacidade.VAR_RETENCAO_BACKUPS_DIAS} dias (padrão "
+            f"{privacidade.RETENCAO_BACKUPS_PADRAO_DIAS}), mantendo sempre os "
+            f"{privacidade.BACKUPS_SEMPRE_MANTIDOS} backups mais recentes. O banco principal "
+            "nunca é apagado. Sem --aplicar, só mostra o que seria apagado."
+        ),
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    parser._optionals.title = "Opções"
+    parser.add_argument("--aplicar", action="store_true", help="apaga de verdade")
+    _ajuda(parser)
+    return parser
+
+
+def _tamanho(bytes_: int) -> str:
+    for unidade in ("B", "KB", "MB", "GB"):
+        if bytes_ < 1024 or unidade == "GB":
+            return f"{bytes_:.0f} {unidade}" if unidade == "B" else f"{bytes_:.1f} {unidade}"
+        bytes_ /= 1024
+    return f"{bytes_} B"
+
+
+_ROTULO_CATEGORIA = {
+    privacidade.TRANSCRICOES: "Transcrições em cache (transcricoes/)",
+    privacidade.HTMLS: "HTMLs das atas (output/)",
+    privacidade.BACKUPS: "Backups do banco (data/backups/)",
+}
+
+
+def imprimir_relatorio_expurgo(relatorio: privacidade.RelatorioExpurgo) -> None:
+    modo = "aplicado" if relatorio.aplicado else "simulação (nada foi apagado)"
+    _titulo(f"🧽  LIMPAR DADOS — {modo}")
+    config = relatorio.config
+    print(
+        f"Retenção: {config.dias} dia(s) para transcrições e HTMLs; {config.dias_backups} "
+        f"dia(s) para backups (os {privacidade.BACKUPS_SEMPRE_MANTIDOS} mais recentes ficam sempre)."
+    )
+    lista = relatorio.apagados if relatorio.aplicado else relatorio.candidatos
+    for categoria, rotulo in _ROTULO_CATEGORIA.items():
+        arquivos = relatorio.da_categoria(categoria, lista)
+        print()
+        print(f"{rotulo}: {len(arquivos)}")
+        for arquivo in arquivos:
+            print(f"    • {arquivo.caminho.name}  ({arquivo.idade_dias} dias, {_tamanho(arquivo.tamanho)})")
+    if relatorio.backups_protegidos:
+        print()
+        print(
+            f"Backups antigos mantidos por estarem entre os {privacidade.BACKUPS_SEMPRE_MANTIDOS} "
+            f"mais recentes: {len(relatorio.backups_protegidos)}"
+        )
+    print()
+    if relatorio.aplicado:
+        print(f"🗑️  {len(relatorio.apagados)} arquivo(s) apagado(s), {_tamanho(relatorio.bytes_liberados)} liberados.")
+        for falha in relatorio.falhas:
+            print(f"⚠️  Não foi possível apagar {falha}", file=sys.stderr)
+    else:
+        print(
+            f"Seriam apagados {len(relatorio.candidatos)} arquivo(s), "
+            f"{_tamanho(relatorio.bytes_candidatos)}."
+        )
+        if relatorio.candidatos:
+            print(f"Para aplicar: python src/main.py {COMANDO_LIMPAR} --aplicar")
+    print()
+
+
+def comando_limpar_dados(argumentos: list[str]) -> int:
+    """`python src/main.py limpar-dados [--aplicar]`."""
+    args = _criar_parser_limpar().parse_args(argumentos)
+    try:
+        relatorio = privacidade.limpar_dados(aplicar=args.aplicar)
+    except privacidade.PrivacidadeError as erro:
+        print(f"❌  {erro}", file=sys.stderr)
+        return 2
+    except OSError as erro:
+        print(f"❌  Não foi possível limpar os dados: {erro}", file=sys.stderr)
+        return 1
+    imprimir_relatorio_expurgo(relatorio)
+    return 1 if relatorio.falhas else 0
 
 
 if __name__ == "__main__":
