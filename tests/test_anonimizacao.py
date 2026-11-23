@@ -285,6 +285,27 @@ def test_descricao_da_contagem_por_tipo():
     assert Anonimizador().descrever_contagem() == "nenhum dado pessoal detectado na transcrição"
 
 
+def test_instrucao_limita_a_regra_aos_valores_e_mantem_a_analise_normal():
+    """A instrução tem as duas partes: (1) não adivinhar vale só para os valores
+    por trás dos marcadores; (2) severidade dos riscos e o resto seguem normais."""
+    texto = " ".join(INSTRUCAO_ANONIMIZACAO.split()).casefold()
+
+    # 1. Escopo da regra: só os valores por trás dos marcadores.
+    assert "vale só para os valores por trás dos marcadores" in texto
+    for tipo in ("nomes", "e-mails", "telefones", "documentos"):
+        assert tipo in texto
+    assert "não tente adivinhar nem reconstruir esses valores" in texto
+
+    # 2. O resto da análise continua normal, com a severidade citada expressamente.
+    assert "não muda o resto da análise" in texto
+    assert "estime a severidade dos riscos" in texto
+    assert "exatamente como faria sem marcadores" in texto
+    assert "'baixa', 'média' ou 'alta'" in texto
+
+    # A frase genérica que podia inibir estimativas não existe mais.
+    assert "não tente adivinhar os valores e" not in texto
+
+
 def test_anonimizacao_desligada_por_padrao(monkeypatch):
     assert anonimizacao.anonimizacao_ligada() is False
     monkeypatch.setenv("AGENTEHT_ANONIMIZAR", "1")
