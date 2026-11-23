@@ -26,6 +26,13 @@ normalizada. Analisar de novo a mesma transcrição atualiza a ata existente
 em vez de criar outra, e as tarefas são sincronizadas pela chave
 descrição + responsável (veja `salvar_ata` e `_sincronizar_tarefas`). A
 limpeza das repetições antigas fica em deduplicacao.py.
+
+Trello: `tarefas` tem `trello_card_id` e `trello_url` (nulos até a tarefa
+virar cartão). Bancos anteriores ganham as colunas na inicialização, numa
+transação e depois de um backup automático em data/backups/ (veja
+`inicializar_banco`). Como não são colunas próprias da tarefa, a
+deduplicação as trata como vínculo externo: tarefa com cartão nunca é
+descartada.
 """
 
 import hashlib
@@ -60,6 +67,8 @@ CREATE TABLE IF NOT EXISTS tarefas (
     criada_em     TEXT NOT NULL,
     atualizada_em TEXT NOT NULL,
     concluida_em  TEXT,
+    trello_card_id TEXT,
+    trello_url    TEXT,
     UNIQUE (ata_id, posicao)
 )
 """
@@ -93,6 +102,9 @@ class TarefaRegistrada:
     concluida_em: str | None
     arquivo_origem: str
     data_reuniao: str | None
+    tipo_reuniao: str | None = None
+    trello_card_id: str | None = None
+    trello_url: str | None = None
 
     def prazo_exibicao(self) -> str | None:
         """Prazo original com a data em DD/MM/AAAA ao lado, como na ata."""
@@ -136,6 +148,9 @@ _COLUNAS_TAREFA = {
     "id", "ata_id", "posicao", "descricao", "responsavel", "prazo", "prazo_data",
     "status", "criada_em", "atualizada_em", "concluida_em",
 }
+
+# Colunas do vínculo com o Trello (etapa 3), acrescentadas a bancos antigos.
+COLUNAS_TRELLO = {"trello_card_id": "TEXT", "trello_url": "TEXT"}
 
 
 def normalizar(texto: str) -> str:
@@ -392,6 +407,24 @@ def _migrar_tarefas(conexao: sqlite3.Connection) -> int:
     return migradas
 
 
+def _colunas(conexao: sqlite3.Connection, tabela: str) -> set[str]:
+    return {linha[1] for linha in conexao.execute(f"PRAGMA table_info({tabela})")}
+
+
+def _faltam_colunas_trello(conexao: sqlite3.Connection) -> bool:
+    """A tabela `tarefas` já existe, mas é anterior ao vínculo com o Trello."""
+    existentes = _colunas(conexao, "tarefas")
+    return bool(existentes) and not COLUNAS_TRELLO.keys() <= existentes
+
+
+def _migrar_trello(conexao: sqlite3.Connection) -> None:
+    """Acrescenta `trello_card_id` e `trello_url` (nulas) a uma `tarefas` antiga."""
+    existentes = _colunas(conexao, "tarefas")
+    for nome, tipo in COLUNAS_TRELLO.items():
+        if nome not in existentes:
+            conexao.execute(f"ALTER TABLE tarefas ADD COLUMN {nome} {tipo}")
+
+
 def preparar_banco(conexao: sqlite3.Connection) -> int:
     """Cria as tabelas ou migra um banco antigo, na conexão dada.
 
@@ -400,16 +433,57 @@ def preparar_banco(conexao: sqlite3.Connection) -> int:
     conexao.execute(_SQL_CRIAR_TABELA)
     _migrar(conexao)
     conexao.execute(_SQL_CRIAR_TABELA_TAREFAS)
+    _migrar_trello(conexao)
     return _migrar_tarefas(conexao)
+
+
+def criar_backup(base: Path) -> Path:
+    """Cópia consistente do banco em `base` (API de backup do SQLite).
+
+    Dois backups com o mesmo nome ganham sufixo em vez de se sobrescreverem.
+    """
+    base.parent.mkdir(parents=True, exist_ok=True)
+    destino, numero = base, 1
+    while destino.exists():
+        numero += 1
+        destino = base.with_stem(f"{base.stem}_{numero}")
+    with closing(
+        sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
+    ) as origem, closing(sqlite3.connect(destino)) as copia:
+        origem.backup(copia)
+    return destino
+
+
+def caminho_backup_migracao(momento: datetime | None = None) -> Path:
+    """data/backups/agenteht_AAAAMMDD_HHMMSS_antes_migracao.db"""
+    momento = momento or datetime.now()
+    nome = f"{DB_PATH.stem}_{momento:%Y%m%d_%H%M%S}_antes_migracao.db"
+    return DB_PATH.parent / "backups" / nome
+
+
+def _precisa_backup_antes_de_migrar() -> bool:
+    if not DB_PATH.is_file():
+        return False
+    with closing(sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)) as conexao:
+        return _faltam_colunas_trello(conexao)
 
 
 def inicializar_banco() -> int:
     """Cria o banco e as tabelas, ou migra um banco antigo.
 
+    Antes de acrescentar as colunas do Trello a um banco existente, salva um
+    backup em data/backups/; se o backup falhar, nada é alterado. Criação e
+    migração rodam numa única transação (BEGIN explícito: o módulo sqlite3
+    não abre transação sozinho antes de ALTER/CREATE), então uma falha no
+    meio desfaz tudo.
+
     Devolve quantas tarefas foram migradas do JSON nesta chamada (0 quando
     não havia nada novo).
     """
+    if _precisa_backup_antes_de_migrar():
+        criar_backup(caminho_backup_migracao())
     with closing(_conectar()) as conexao, conexao:
+        conexao.execute("BEGIN")
         return preparar_banco(conexao)
 
 
@@ -482,7 +556,7 @@ def _status(valor: str | StatusTarefa) -> StatusTarefa:
 
 
 _SQL_SELECIONAR_TAREFAS = """
-SELECT t.*, r.arquivo_origem, r.data_reuniao
+SELECT t.*, r.arquivo_origem, r.data_reuniao, r.tipo_reuniao
 FROM tarefas t JOIN reunioes r ON r.id = t.ata_id
 """
 
@@ -501,6 +575,9 @@ def _linha_para_tarefa(linha: sqlite3.Row) -> TarefaRegistrada:
         concluida_em=linha["concluida_em"],
         arquivo_origem=linha["arquivo_origem"],
         data_reuniao=linha["data_reuniao"],
+        tipo_reuniao=linha["tipo_reuniao"],
+        trello_card_id=linha["trello_card_id"],
+        trello_url=linha["trello_url"],
     )
 
 
@@ -594,6 +671,78 @@ def atualizar_status(tarefa_id: int, novo_status: str | StatusTarefa) -> TarefaR
             (status.value, agora, concluida_em, tarefa_id),
         )
     return buscar_tarefa(tarefa_id)
+
+
+def tarefas_sem_cartao(ata_id: int | None = None) -> list[TarefaRegistrada]:
+    """Tarefas que ainda podem virar cartão: sem `trello_card_id` e não canceladas.
+
+    Na ordem das atas e da posição de cada tarefa na ata; com `ata_id`, só as
+    dessa ata.
+    """
+    condicoes = ["t.trello_card_id IS NULL", "t.status != ?"]
+    parametros: list = [StatusTarefa.CANCELADA.value]
+    if ata_id is not None:
+        condicoes.append("t.ata_id = ?")
+        parametros.append(ata_id)
+    inicializar_banco()
+    with closing(_conectar()) as conexao:
+        linhas = conexao.execute(
+            f"{_SQL_SELECIONAR_TAREFAS} WHERE {' AND '.join(condicoes)} "
+            "ORDER BY t.ata_id, t.posicao",
+            parametros,
+        ).fetchall()
+    return [_linha_para_tarefa(linha) for linha in linhas]
+
+
+def chaves_com_cartao() -> set[tuple[int, tuple[str, str]]]:
+    """(ata_id, chave_tarefa) de todas as tarefas que já têm cartão."""
+    inicializar_banco()
+    with closing(_conectar()) as conexao:
+        linhas = conexao.execute(
+            "SELECT ata_id, descricao, responsavel FROM tarefas "
+            "WHERE trello_card_id IS NOT NULL"
+        ).fetchall()
+    return {
+        (linha["ata_id"], chave_tarefa(linha["descricao"], linha["responsavel"]))
+        for linha in linhas
+    }
+
+
+def registrar_cartao(tarefa_id: int, card_id: str, url: str | None) -> bool:
+    """Grava o cartão da tarefa, só se ela ainda não tiver um.
+
+    Devolve False quando a tarefa já tinha cartão (ou não existe mais): nesse
+    caso nada é alterado.
+    """
+    with closing(_conectar()) as conexao, conexao:
+        cursor = conexao.execute(
+            "UPDATE tarefas SET trello_card_id = ?, trello_url = ? "
+            "WHERE id = ? AND trello_card_id IS NULL",
+            (card_id, url, tarefa_id),
+        )
+    return cursor.rowcount == 1
+
+
+def ata_existe(ata_id: int) -> bool:
+    inicializar_banco()
+    with closing(_conectar()) as conexao:
+        linha = conexao.execute("SELECT 1 FROM reunioes WHERE id = ?", (ata_id,)).fetchone()
+    return linha is not None
+
+
+def id_da_ata_da_transcricao(transcricao: str) -> int | None:
+    """Id da ata (a mais recente) gravada para esta transcrição, se houver."""
+    hash_atual = _hash_opcional(transcricao)
+    if hash_atual is None:
+        return None
+    inicializar_banco()
+    with closing(_conectar()) as conexao:
+        linha = conexao.execute(
+            "SELECT id FROM reunioes WHERE hash_transcricao = ? "
+            "ORDER BY data_registro DESC, id DESC LIMIT 1",
+            (hash_atual,),
+        ).fetchone()
+    return linha["id"] if linha else None
 
 
 def _linha_para_registro(linha: sqlite3.Row) -> dict:

@@ -35,6 +35,9 @@ flowchart LR
     CLI["CLI: tarefas listar<br/>tarefas status"] <--> TAREFAS
     DEDUP["CLI: deduplicar<br/>(simula; --aplicar faz backup)"] --> DB
     DEDUP --> TAREFAS
+    TAREFAS -->|"trello enviar<br/>(ou --trello após a ata)"| TRELLO["Trello<br/>cartões nas listas"]
+    CLI -->|"mudou o status:<br/>move ou arquiva o cartão"| TRELLO
+    TRELLO -. "trello_card_id" .-> TAREFAS
     ATA --> HTML["output/ata_*.html"]
     HTML -->|"webhook"| N8N["n8n"]
     N8N --> EMAIL["E-mail"]
@@ -64,6 +67,11 @@ flowchart LR
   que já existiam mantêm id, status e vínculos externos. O comando
   `deduplicar` limpa as repetições antigas, simulando por padrão. Veja
   [Deduplicação](#deduplicação).
+- **Tarefas no Trello:** cada tarefa vira um cartão na lista do seu status, e
+  mudar o status pela CLI move o cartão (cancelada arquiva). O envio é
+  idempotente (o id do cartão fica no banco) e o Trello só acompanha: uma
+  falha lá nunca desfaz o status local nem a ata. Veja
+  [Integração com o Trello](#integração-com-o-trello).
 - **Rotação automática de modelos:** com cota diária esgotada ou instabilidade
   persistente, o agente passa para o próximo modelo da lista, levando as
   consultas ao histórico já feitas. Veja [Limites do plano gratuito do
@@ -83,6 +91,7 @@ flowchart LR
 | Transcrições do Teams (.docx) | python-docx |
 | Validação de dados | Pydantic |
 | Configuração | python-dotenv |
+| Integrações HTTP (n8n, Trello) | requests |
 | Testes | pytest |
 
 ## Estrutura
@@ -207,7 +216,17 @@ copy .env.example .env
 
    Veja [Deduplicação](#deduplicação).
 
-8. **Rode os testes**:
+8. **Envie as tarefas para o Trello** (depois de configurar o `.env`):
+
+   ```powershell
+   python src/main.py trello quadros            # ids dos quadros e listas
+   python src/main.py trello enviar --simular   # só mostra o que seria criado
+   python src/main.py trello enviar             # cria os cartões que faltam
+   ```
+
+   Veja [Integração com o Trello](#integração-com-o-trello).
+
+9. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
@@ -453,6 +472,89 @@ Bancos criados antes desta versão ganham a tabela na primeira execução,
 populada a partir do JSON das atas já salvas (todas como `pendente`). Rodar
 de novo não duplica: só entram atas que ainda não têm tarefas na tabela.
 
+## Integração com o Trello
+
+Cada tarefa do banco pode virar um cartão no Trello, e a mudança de status
+no AgenteHT move o cartão entre as listas.
+
+| Status no AgenteHT | No Trello |
+| --- | --- |
+| `pendente` | lista **A fazer** (`TRELLO_LISTA_A_FAZER`) |
+| `em_andamento` | lista **Em andamento** (`TRELLO_LISTA_EM_ANDAMENTO`) |
+| `concluida` | lista **Concluído** (`TRELLO_LISTA_CONCLUIDO`) |
+| `cancelada` | cartão arquivado (voltar a outro status desarquiva) |
+
+**Configuração:**
+
+1. Gere a API key e o token em <https://trello.com/power-ups/admin> (crie um
+   Power-Up, gere a key e, na mesma página, o token).
+2. Preencha no `.env` (o `.env.example` traz os nomes, sem valores):
+
+   ```
+   TRELLO_API_KEY=...
+   TRELLO_TOKEN=...
+   ```
+
+3. Descubra os ids das listas sem abrir o navegador:
+
+   ```powershell
+   python src/main.py trello quadros                 # todos os quadros e suas listas
+   python src/main.py trello quadros --quadro <id>   # só um quadro
+   ```
+
+   A saída mostra só nome e id. Copie os ids para `TRELLO_LISTA_A_FAZER`,
+   `TRELLO_LISTA_EM_ANDAMENTO` e `TRELLO_LISTA_CONCLUIDO`.
+
+**Envio:**
+
+| Comando | O que faz |
+| --- | --- |
+| `python src/main.py trello enviar --simular` | Mostra o que seria criado, sem chamar o Trello (funciona sem credenciais) |
+| `python src/main.py trello enviar` | Cria os cartões das tarefas sem cartão e não canceladas |
+| `python src/main.py trello enviar --ata 11` | Só as tarefas da ata #11 |
+| `python src/main.py reuniao.txt --trello` | Gera a ata e envia as tarefas dela em seguida |
+
+O envio automático após cada ata fica desligado por padrão; ligue com
+`--trello` ou com `TRELLO_ENVIO_AUTOMATICO=1` no `.env`. Uma falha nesse
+envio só gera aviso: a ata já está salva, e dá para rodar
+`trello enviar` depois.
+
+**O cartão** tem como nome a descrição da tarefa; na descrição, o
+responsável (só citado, sem atribuir membros do Trello), a reunião de origem
+(tipo e data da ata, arquivo e número da ata) e o prazo como foi dito. Quando
+a tarefa tem `prazo_data`, ele vira a data de entrega do cartão (ao meio-dia
+UTC, para não cair no dia anterior no horário de Brasília).
+
+**Sem duplicatas:**
+
+- O id e o link do cartão (`trello_card_id`, `trello_url`) são gravados logo
+  depois de criar cada cartão. Rodar `trello enviar` de novo só envia quem
+  ainda não tem cartão; se o envio parar no meio, a próxima rodada continua
+  de onde parou.
+- Logo antes de criar, a tarefa é relida do banco; se já ganhou cartão,
+  é pulada.
+- Duas tarefas da mesma ata com a mesma descrição + responsável (sem
+  acentos, caixa ou espaços extras) nunca viram dois cartões.
+- Na reanálise e na deduplicação, uma tarefa com cartão é tratada como
+  vínculo externo: nunca é apagada.
+
+**Erros:** chave ou token inválidos (401/403), lista ou cartão inexistentes
+(404/400), sem internet, timeout (15 s) e limite de requisições (429) viram
+mensagens claras. No envio, o primeiro erro desses interrompe (os cartões
+já criados continuam gravados). Ao mudar o status de uma tarefa com cartão,
+o status local é gravado antes; se o Trello falhar, aparece um aviso e o
+erro vai para `data/trello.log`. Rodar `tarefas status` de novo tenta mover
+o cartão outra vez.
+
+**Segurança:** a chave e o token vão no cabeçalho `Authorization` (nunca na
+URL) e não aparecem em mensagens, logs, saída da CLI nem testes; toda
+mensagem de erro passa por um filtro que os troca por `***`.
+
+**Banco:** a tabela `tarefas` ganhou `trello_card_id` e `trello_url`
+(nulas). Bancos anteriores recebem as colunas na primeira execução, numa
+transação, depois de um backup automático em
+`data/backups/agenteht_AAAAMMDD_HHMMSS_antes_migracao.db`.
+
 ## Limitações conhecidas
 
 - **Reanálise reescreve tarefas:** o modelo costuma descrever a mesma tarefa
@@ -462,6 +564,9 @@ de novo não duplica: só entram atas que ainda não têm tarefas na tabela.
 - **Mesma reunião em formatos diferentes:** o `.vtt` e o `.docx` de uma
   mesma reunião do Teams geram textos diferentes, então não são
   reconhecidos como a mesma reunião.
+- **Trello é só de ida:** o AgenteHT move os cartões, mas não lê o Trello.
+  Mover um cartão à mão no Trello não muda o status da tarefa aqui, e um
+  cartão apagado no Trello continua com o id gravado no banco.
 
 - **Microsoft Graph ainda não integrado:** o agente não busca as
   transcrições direto do Teams. A integração via Graph API depende de
@@ -502,6 +607,8 @@ de novo não duplica: só entram atas que ainda não têm tarefas na tabela.
   - ⏳ Integração direta via Microsoft Graph API. *(pendente: depende de
     permissões de administrador no Microsoft 365)*
 - **Fase 5** — Camada de ação: criar tarefas, consultar SharePoint, follow-ups.
+  - ✅ Tarefas com status, deduplicação de atas e envio das tarefas ao
+    Trello, com o status sincronizado. *(concluída)*
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
 
 > Status atual: **Fase 4 em andamento — importação de transcrições do Teams

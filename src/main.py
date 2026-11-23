@@ -19,6 +19,13 @@ Tarefas registradas (com status):
 Atas repetidas (mesma transcrição analisada mais de uma vez):
     python src/main.py deduplicar            # só simula
     python src/main.py deduplicar --aplicar  # faz backup e aplica
+
+Trello (credenciais e listas no .env):
+    python src/main.py trello quadros                 # ids de quadros e listas
+    python src/main.py trello enviar --simular        # mostra o que seria criado
+    python src/main.py trello enviar                  # cria os cartões que faltam
+    python src/main.py trello enviar --ata 11         # só as tarefas da ata 11
+    python src/main.py samples/reuniao.txt --trello   # envia logo após gerar a ata
 """
 
 import argparse
@@ -32,17 +39,21 @@ import requests
 from dotenv import load_dotenv
 
 from agent import AgenteError, analisar_reuniao
+import trello
 from database import (
     TarefaError,
     TarefaRegistrada,
+    ata_existe,
     atualizar_status,
     buscar_tarefa,
+    id_da_ata_da_transcricao,
     listar_tarefas,
 )
 from datas import data_iso, formatar_br, interpretar_data
 from deduplicacao import RelatorioDeduplicacao, deduplicar
 from exportar_html import salvar_html
 from importar_teams import eh_transcricao_teams, importar_transcricao
+from integracao_trello import RelatorioEnvio, enviar_tarefas, sincronizar_status
 from models import Ata, StatusTarefa
 from transcricao import obter_transcricao
 
@@ -136,6 +147,11 @@ _TRECHOS_ARGPARSE = {
 # Primeiros argumentos que levam a outros comandos em vez da análise.
 COMANDO_TAREFAS = "tarefas"
 COMANDO_DEDUPLICAR = "deduplicar"
+COMANDO_TRELLO = "trello"
+
+# Liga o envio ao Trello depois de gerar cada ata (o mesmo que --trello).
+VAR_ENVIO_AUTOMATICO = "TRELLO_ENVIO_AUTOMATICO"
+_VALORES_LIGADO = {"1", "true", "sim", "s", "yes", "on"}
 
 
 class _FormatadorPt(argparse.HelpFormatter):
@@ -181,7 +197,8 @@ def _criar_parser() -> argparse.ArgumentParser:
         epilog=(
             f"Para acompanhar as tarefas registradas: "
             f"python src/main.py {COMANDO_TAREFAS} --help. "
-            f"Para limpar atas repetidas: python src/main.py {COMANDO_DEDUPLICAR} --help"
+            f"Para limpar atas repetidas: python src/main.py {COMANDO_DEDUPLICAR} --help. "
+            f"Para o Trello: python src/main.py {COMANDO_TRELLO} --help"
         ),
     )
     # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
@@ -214,8 +231,46 @@ def _criar_parser() -> argparse.ArgumentParser:
             "referência para converter prazos como \"sexta\" em datas"
         ),
     )
+    parser.add_argument(
+        "--trello",
+        action="store_true",
+        help=(
+            "depois de salvar a ata, cria no Trello os cartões das tarefas dela "
+            f"(também ligado por {VAR_ENVIO_AUTOMATICO}=1 no .env)"
+        ),
+    )
     parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
     return parser
+
+
+def _envio_automatico_ligado(flag: bool) -> bool:
+    if flag:
+        return True
+    load_dotenv(_RAIZ / ".env")
+    return os.getenv(VAR_ENVIO_AUTOMATICO, "").strip().casefold() in _VALORES_LIGADO
+
+
+def enviar_ata_ao_trello(transcricao: str) -> bool:
+    """Envia as tarefas da ata recém-gerada; diz se deu tudo certo.
+
+    Nunca interrompe o programa: a ata já está salva, só os cartões ficam
+    para depois (`python src/main.py trello enviar`).
+    """
+    depois = f"Rode depois: python src/main.py {COMANDO_TRELLO} enviar"
+    ata_id = id_da_ata_da_transcricao(transcricao)
+    if ata_id is None:
+        print(
+            f"⚠️  Não achei a ata no histórico para enviar ao Trello. {depois}",
+            file=sys.stderr,
+        )
+        return False
+    try:
+        relatorio = enviar_tarefas(ata_id=ata_id)
+    except (trello.TrelloError, TarefaError, sqlite3.Error, OSError) as erro:
+        print(f"⚠️  Tarefas não enviadas ao Trello: {erro} {depois}", file=sys.stderr)
+        return False
+    imprimir_relatorio_envio(relatorio)
+    return not relatorio.erros
 
 
 def _url_do_webhook() -> str:
@@ -274,6 +329,8 @@ def main() -> int:
         return comando_tarefas(sys.argv[2:])
     if _eh_comando(sys.argv[1:], COMANDO_DEDUPLICAR):
         return comando_deduplicar(sys.argv[2:])
+    if _eh_comando(sys.argv[1:], COMANDO_TRELLO):
+        return comando_trello(sys.argv[2:])
 
     args = _criar_parser().parse_args()
 
@@ -325,6 +382,9 @@ def main() -> int:
             return 1
         print(f"📄  HTML salvo em {arquivo_html}")
         notificar_n8n(arquivo_html.name)
+
+    if _envio_automatico_ligado(args.trello):
+        enviar_ata_ao_trello(transcricao)
 
     return 0
 
@@ -437,6 +497,8 @@ def imprimir_tarefa(tarefa: TarefaRegistrada, hoje: date) -> None:
     print(f"    📁 {tarefa.arquivo_origem}{reuniao}")
     if tarefa.concluida_em:
         print(f"    🏁 concluída em {_momento_br(tarefa.concluida_em)}")
+    if tarefa.trello_url:
+        print(f"    🔗 {tarefa.trello_url}")
 
 
 def _listar(args: argparse.Namespace) -> int:
@@ -458,6 +520,13 @@ def _mudar_status(args: argparse.Namespace) -> int:
     tarefa = atualizar_status(args.id, args.novo_status)
     print(f"✔️  Tarefa #{tarefa.id}: {anterior} → {tarefa.status}")
     imprimir_tarefa(tarefa, _hoje())
+    # O status local já foi gravado; o Trello só acompanha, e falha ali é aviso.
+    sincronizacao = sincronizar_status(tarefa)
+    if sincronizacao is not None:
+        if sincronizacao.feito:
+            print(f"🔄  Trello: {sincronizacao.mensagem}.")
+        else:
+            print(f"⚠️  {sincronizacao.mensagem}", file=sys.stderr)
     return 0
 
 
@@ -542,6 +611,158 @@ def comando_deduplicar(argumentos: list[str]) -> int:
         return 1
     imprimir_relatorio_deduplicacao(relatorio)
     return 0
+
+
+# ── Trello ────────────────────────────────────────────────────────────────
+
+
+def _id_ata(texto: str) -> int:
+    """Tipo do argumento --ata: inteiro positivo."""
+    if not texto.isdigit() or int(texto) == 0:
+        raise argparse.ArgumentTypeError(f"id de ata inválido: '{texto}' (use o número da ata)")
+    return int(texto)
+
+
+def _criar_parser_trello() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog=f"python src/main.py {COMANDO_TRELLO}",
+        description=(
+            "Envia as tarefas para o Trello e mostra os ids de quadros e listas. "
+            "Credenciais e ids das listas ficam no .env."
+        ),
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    parser._positionals.title = "Comandos"
+    parser._optionals.title = "Opções"
+    parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+    comandos = parser.add_subparsers(dest="comando", required=True, metavar="comando")
+
+    enviar = comandos.add_parser(
+        "enviar",
+        prog=f"python src/main.py {COMANDO_TRELLO} enviar",
+        help="cria cartões para as tarefas que ainda não têm",
+        description=(
+            "Cria um cartão para cada tarefa sem cartão e não cancelada, na lista do "
+            "status dela. Rodar de novo não duplica."
+        ),
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    enviar._optionals.title = "Opções"
+    enviar.add_argument(
+        "--simular",
+        action="store_true",
+        help="só mostra o que seria criado, sem chamar o Trello",
+    )
+    enviar.add_argument(
+        "--ata", type=_id_ata, metavar="ID", help="só as tarefas desta ata"
+    )
+    enviar.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+
+    quadros = comandos.add_parser(
+        "quadros",
+        prog=f"python src/main.py {COMANDO_TRELLO} quadros",
+        help="lista quadros e listas (nome e id) para preencher o .env",
+        description="Mostra o nome e o id dos seus quadros do Trello e das listas de cada um.",
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    quadros._optionals.title = "Opções"
+    quadros.add_argument("--quadro", metavar="ID", help="só as listas deste quadro")
+    quadros.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+    return parser
+
+
+def _linha_tarefa_envio(tarefa: TarefaRegistrada) -> str:
+    responsavel = f" — {tarefa.responsavel}" if tarefa.responsavel else ""
+    return f"#{tarefa.id} (ata #{tarefa.ata_id}) {tarefa.descricao}{responsavel}"
+
+
+def imprimir_relatorio_envio(relatorio: RelatorioEnvio) -> None:
+    modo = "simulação (nada foi enviado)" if relatorio.simulado else "envio"
+    _titulo(f"📌  TRELLO — {modo}")
+    verbo = "Seriam criados" if relatorio.simulado else "Cartões criados"
+    print(f"{verbo}: {len(relatorio.criados)}")
+    for item in relatorio.criados:
+        print(f"• {_linha_tarefa_envio(item.tarefa)}  →  {item.lista}")
+        if item.url:
+            print(f"    🔗 {item.url}")
+    if relatorio.repetidas:
+        print()
+        print(f"Ignoradas por repetir outra tarefa da mesma ata: {len(relatorio.repetidas)}")
+        for tarefa in relatorio.repetidas:
+            print(f"• {_linha_tarefa_envio(tarefa)}")
+    if relatorio.ja_tinham_cartao:
+        print()
+        print(
+            f"Ignoradas porque ganharam cartão ou foram canceladas durante o envio: "
+            f"{len(relatorio.ja_tinham_cartao)}"
+        )
+    if relatorio.listas_faltando and relatorio.simulado:
+        print()
+        print(f"⚠️  Para enviar de verdade, configure no .env: {', '.join(relatorio.listas_faltando)}")
+    if relatorio.erros:
+        print()
+        for erro in relatorio.erros:
+            print(f"❌  {erro}", file=sys.stderr)
+        if relatorio.interrompido:
+            print(
+                "⏹️  Envio interrompido. Os cartões já criados ficaram gravados; "
+                "rode de novo depois de corrigir.",
+                file=sys.stderr,
+            )
+    if relatorio.simulado and relatorio.criados:
+        print()
+        print(f"Para enviar: python src/main.py {COMANDO_TRELLO} enviar")
+    print()
+
+
+def _trello_enviar(args: argparse.Namespace) -> int:
+    if args.ata is not None and not ata_existe(args.ata):
+        print(f"❌  Ata {args.ata} não encontrada.", file=sys.stderr)
+        return 2
+    relatorio = enviar_tarefas(ata_id=args.ata, simular=args.simular)
+    imprimir_relatorio_envio(relatorio)
+    return 1 if relatorio.erros else 0
+
+
+def _trello_quadros(args: argparse.Namespace) -> int:
+    config = trello.carregar_config()
+    if args.quadro:
+        quadros = [trello.ItemTrello(id=args.quadro, nome="(quadro informado)")]
+    else:
+        quadros = trello.listar_quadros(config=config)
+    _titulo(f"📋  QUADROS DO TRELLO ({len(quadros)})")
+    if not quadros:
+        print("Nenhum quadro aberto encontrado para este token.")
+    for quadro in quadros:
+        print(f"{quadro.nome}  (id {quadro.id})")
+        listas = trello.listar_listas(quadro.id, config=config)
+        if not listas:
+            print("    (sem listas)")
+        for lista in listas:
+            print(f"    • {lista.nome:<30} id {lista.id}")
+    print()
+    print("Copie os ids das listas para o .env:")
+    for status, variavel in trello.VAR_LISTA.items():
+        print(f"    {variavel:<26} ← lista \"{trello.NOME_LISTA[status]}\"")
+    print()
+    return 0
+
+
+def comando_trello(argumentos: list[str]) -> int:
+    """`python src/main.py trello enviar|quadros ...`."""
+    args = _criar_parser_trello().parse_args(argumentos)
+    executar = _trello_enviar if args.comando == "enviar" else _trello_quadros
+    try:
+        return executar(args)
+    except trello.TrelloError as erro:
+        print(f"❌  {erro}", file=sys.stderr)
+        return 1
+    except (TarefaError, sqlite3.Error, OSError) as erro:
+        print(f"❌  Erro no banco: {erro}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
