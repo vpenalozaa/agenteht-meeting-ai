@@ -37,6 +37,14 @@ descartada.
 Follow-up: `ultimo_followup_em` (nula) e `total_followups` (0) registram as
 cobranças enviadas. Bancos anteriores ganham as colunas do mesmo jeito (backup
 + transação). Elas são colunas próprias da tarefa, não vínculo externo.
+
+Revisão humana: `reunioes` tem `status_revisao` (rascunho, aprovada,
+rejeitada), `revisada_em`, `revisada_por` e `motivo_rejeicao`. Só atas
+aprovadas têm efeito: as tarefas de atas não aprovadas ficam fora do envio
+ao Trello, do follow-up e da busca no histórico. Na migração, as atas que já
+existiam viram aprovadas, com `revisada_por` = legado, e isso fica na
+auditoria (evento `migracao_revisao`). A tabela `auditoria` (append-only,
+cadeia de hashes) é criada aqui; o resto fica em auditoria.py.
 """
 
 import hashlib
@@ -51,6 +59,7 @@ from pathlib import Path
 
 from collections.abc import Callable
 
+import auditoria
 from datas import data_iso, interpretar_data
 from models import Ata, StatusTarefa, Tarefa
 from similaridade import parear
@@ -95,6 +104,35 @@ class TarefaNaoEncontradaError(TarefaError):
     pass
 
 
+class RevisaoError(ValueError):
+    """Erro previsível ao revisar uma ata (não existe, já aprovada...)."""
+
+
+class AtaNaoEncontradaError(RevisaoError):
+    pass
+
+
+# Revisão humana das atas.
+REVISAO_RASCUNHO = "rascunho"
+REVISAO_APROVADA = "aprovada"
+REVISAO_REJEITADA = "rejeitada"
+STATUS_REVISAO = (REVISAO_RASCUNHO, REVISAO_APROVADA, REVISAO_REJEITADA)
+REVISOR_AUTOMATICO = "automático (AGENTEHT_REVISAO=0)"
+REVISOR_LEGADO = "legado (anterior à revisão humana)"
+
+# Colunas da revisão em `reunioes`. O DEFAULT 'aprovada' só vale para as atas
+# que já existiam na migração; toda ata nova grava o status explicitamente.
+COLUNAS_REVISAO = {
+    "status_revisao": (
+        f"TEXT NOT NULL DEFAULT '{REVISAO_APROVADA}' CHECK (status_revisao IN "
+        f"({', '.join(repr(s) for s in STATUS_REVISAO)}))"
+    ),
+    "revisada_em": "TEXT",
+    "revisada_por": "TEXT",
+    "motivo_rejeicao": "TEXT",
+}
+
+
 @dataclass(frozen=True)
 class TarefaRegistrada:
     """Uma tarefa da tabela `tarefas`, com os dados da ata de origem."""
@@ -116,6 +154,7 @@ class TarefaRegistrada:
     trello_url: str | None = None
     ultimo_followup_em: str | None = None
     total_followups: int = 0
+    status_revisao: str = REVISAO_APROVADA  # da ata de origem
 
     def prazo_exibicao(self) -> str | None:
         """Prazo original com a data em DD/MM/AAAA ao lado, como na ata."""
@@ -478,6 +517,35 @@ def _migrar_colunas_tarefas(conexao: sqlite3.Connection) -> None:
             conexao.execute(f"ALTER TABLE tarefas ADD COLUMN {nome} {tipo}")
 
 
+def _faltam_colunas_revisao(conexao: sqlite3.Connection) -> bool:
+    existentes = _colunas(conexao, "reunioes")
+    return bool(existentes) and not COLUNAS_REVISAO.keys() <= existentes
+
+
+def _migrar_revisao(conexao: sqlite3.Connection) -> list[int]:
+    """Acrescenta as colunas da revisão a `reunioes`.
+
+    As atas que já existiam viram aprovadas (são anteriores à revisão humana),
+    com `revisada_por` = REVISOR_LEGADO. Devolve os ids delas (vazio quando
+    as colunas já existiam ou a tabela estava vazia).
+    """
+    existentes = _colunas(conexao, "reunioes")
+    if COLUNAS_REVISAO.keys() <= existentes:
+        return []
+    for nome, tipo in COLUNAS_REVISAO.items():
+        if nome not in existentes:
+            conexao.execute(f"ALTER TABLE reunioes ADD COLUMN {nome} {tipo}")
+    if "status_revisao" in existentes:
+        return []  # só faltava alguma coluna secundária: nada a marcar
+    ids = [linha[0] for linha in conexao.execute("SELECT id FROM reunioes ORDER BY id")]
+    if ids:
+        conexao.execute(
+            "UPDATE reunioes SET status_revisao = ?, revisada_em = ?, revisada_por = ?",
+            (REVISAO_APROVADA, _agora(), REVISOR_LEGADO),
+        )
+    return ids
+
+
 def preparar_banco(conexao: sqlite3.Connection) -> int:
     """Cria as tabelas ou migra um banco antigo, na conexão dada.
 
@@ -485,9 +553,26 @@ def preparar_banco(conexao: sqlite3.Connection) -> int:
     """
     conexao.execute(_SQL_CRIAR_TABELA)
     _migrar(conexao)
+    legado = _migrar_revisao(conexao)
     conexao.execute(_SQL_CRIAR_TABELA_TAREFAS)
     _migrar_colunas_tarefas(conexao)
-    return _migrar_tarefas(conexao)
+    migradas = _migrar_tarefas(conexao)
+    auditoria.preparar_tabela(conexao)
+    if legado:
+        # Na mesma transação da migração: ou entra tudo, ou nada.
+        auditoria.inserir(
+            conexao,
+            auditoria.MIGRACAO_REVISAO,
+            "reunioes",
+            None,
+            {
+                "atas_legado": len(legado),
+                "ids": legado,
+                "status_revisao": REVISAO_APROVADA,
+                "revisada_por": REVISOR_LEGADO,
+            },
+        )
+    return migradas
 
 
 def criar_backup(base: Path) -> Path:
@@ -515,17 +600,25 @@ def caminho_backup_migracao(momento: datetime | None = None) -> Path:
 
 
 def _precisa_backup_antes_de_migrar() -> bool:
+    """O banco existe, tem a tabela de atas e falta algo das etapas 3, 4 ou 5a."""
     if not DB_PATH.is_file():
         return False
     with closing(sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)) as conexao:
-        return _faltam_colunas_tarefas(conexao)
+        if not _colunas(conexao, "reunioes"):
+            return False  # banco vazio: nada a proteger
+        return (
+            _faltam_colunas_tarefas(conexao)
+            or _faltam_colunas_revisao(conexao)
+            or not auditoria.tabela_existe(conexao)
+        )
 
 
 def inicializar_banco() -> int:
     """Cria o banco e as tabelas, ou migra um banco antigo.
 
-    Antes de acrescentar colunas novas a `tarefas` num banco existente, salva um
-    backup em data/backups/; se o backup falhar, nada é alterado. Criação e
+    Antes de acrescentar colunas ou tabelas novas a um banco existente
+    (`tarefas`, revisão em `reunioes`, `auditoria`), salva um backup em
+    data/backups/; se o backup falhar, nada é alterado. Criação e
     migração rodam numa única transação (BEGIN explícito: o módulo sqlite3
     não abre transação sozinho antes de ALTER/CREATE), então uma falha no
     meio desfaz tudo.
@@ -540,11 +633,43 @@ def inicializar_banco() -> int:
         return preparar_banco(conexao)
 
 
+# Campos que definem o conteúdo da ata (para saber se a reanálise mudou algo).
+_CAMPOS_CONTEUDO = ("data_reuniao", "tipo_reuniao", "resumo", *_CAMPOS_LISTA)
+
+
+@dataclass(frozen=True)
+class ResultadoGravacao:
+    """O que `salvar_ata` fez, para a auditoria."""
+
+    ata_id: int
+    arquivo_origem: str
+    nova: bool
+    conteudo_mudou: bool
+    status_anterior: str | None  # None quando a ata é nova
+    status_revisao: str
+    total_tarefas: int
+    sincronizacao: ResultadoSincronizacao | None = None
+
+    @property
+    def voltou_para_rascunho(self) -> bool:
+        return (
+            not self.nova
+            and self.status_revisao == REVISAO_RASCUNHO
+            and self.status_anterior not in (None, REVISAO_RASCUNHO)
+        )
+
+    @property
+    def aprovada_automaticamente(self) -> bool:
+        return self.status_revisao == REVISAO_APROVADA and (self.nova or self.conteudo_mudou)
+
+
 def salvar_ata(
     ata: Ata,
     nome_arquivo_origem: str,
     transcricao: str | None = None,
     ao_preencher_prazo: Callable[[list[int]], object] | None = None,
+    revisao: bool = False,
+    ao_gravar: Callable[[ResultadoGravacao], object] | None = None,
 ) -> int:
     """Grava a ata e suas tarefas; devolve o id da ata.
 
@@ -553,10 +678,18 @@ def salvar_ata(
     as tarefas são sincronizadas por `_sincronizar_tarefas`, sem perder
     status nem vínculos externos. Sem transcrição, toda ata é nova.
 
+    Revisão: com `revisao=True` (o agente passa AGENTEHT_REVISAO), a ata nova
+    entra como rascunho; com False, entra aprovada automaticamente. Numa
+    reanálise, a ata só muda de status se o conteúdo mudou: volta para
+    rascunho (revisão ligada) ou é aprovada de novo automaticamente
+    (desligada). Sem mudança de conteúdo, o status fica como estava.
+
     Ata e tarefas são gravadas na mesma transação: se uma parte falhar,
     nada é gravado. Depois do commit, se tarefas já existentes ganharam
-    prazo_data, `ao_preencher_prazo` recebe os ids delas (ex.: para
-    atualizar o vencimento no Trello); o banco não depende dessa chamada.
+    prazo_data e a ata está aprovada, `ao_preencher_prazo` recebe os ids
+    delas (ex.: para atualizar o vencimento no Trello); por fim,
+    `ao_gravar` recebe o ResultadoGravacao (ex.: para a auditoria). O banco
+    não depende dessas chamadas.
     """
     inicializar_banco()
     dados = ata.model_dump()
@@ -570,14 +703,22 @@ def salvar_ata(
         dados["resumo"],
         *(json.dumps(dados[campo], ensure_ascii=False) for campo in _CAMPOS_LISTA),
     )
+    conteudo = (valores[1], *valores[3:])  # na ordem de _CAMPOS_CONTEUDO
+    status_se_mudou = REVISAO_RASCUNHO if revisao else REVISAO_APROVADA
+    # (revisada_em, revisada_por): vazios no rascunho, automático sem revisão.
+    revisao_automatica = (None, None) if revisao else (agora, REVISOR_AUTOMATICO)
+    sincronizacao = None
     with closing(_conectar()) as conexao, conexao:
         existente = hash_atual and conexao.execute(
-            "SELECT id FROM reunioes WHERE hash_transcricao = ? "
+            "SELECT * FROM reunioes WHERE hash_transcricao = ? "
             "ORDER BY data_registro DESC, id DESC LIMIT 1",
             (hash_atual,),
         ).fetchone()
         if existente:
             ata_id = existente["id"]
+            status_anterior = existente["status_revisao"]
+            mudou = tuple(existente[campo] for campo in _CAMPOS_CONTEUDO) != conteudo
+            status = status_se_mudou if mudou else status_anterior
             conexao.execute(
                 """
                 UPDATE reunioes SET
@@ -588,24 +729,49 @@ def salvar_ata(
                 """,
                 (*valores, ata_id),
             )
+            if mudou:
+                conexao.execute(
+                    "UPDATE reunioes SET status_revisao = ?, revisada_em = ?, "
+                    "revisada_por = ?, motivo_rejeicao = NULL WHERE id = ?",
+                    (status, *revisao_automatica, ata_id),
+                )
             sincronizacao = _sincronizar_tarefas(conexao, ata_id, dados["tarefas"], agora)
             preenchidas = list(sincronizacao.prazo_data_preenchido)
         else:
+            status_anterior, mudou, status = None, True, status_se_mudou
             cursor = conexao.execute(
                 """
                 INSERT INTO reunioes (
                     arquivo_origem, data_reuniao, data_reuniao_iso, tipo_reuniao,
                     resumo, decisoes, tarefas, riscos, perguntas_abertas,
-                    data_registro, hash_transcricao
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    data_registro, hash_transcricao,
+                    status_revisao, revisada_em, revisada_por
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (*valores, agora, hash_atual),
+                (*valores, agora, hash_atual, status, *revisao_automatica),
             )
             ata_id = cursor.lastrowid
             _inserir_tarefas(conexao, ata_id, dados["tarefas"], agora)
             preenchidas = []
-    if preenchidas and ao_preencher_prazo is not None:
+        total_tarefas = conexao.execute(
+            "SELECT COUNT(*) FROM tarefas WHERE ata_id = ?", (ata_id,)
+        ).fetchone()[0]
+    # Rascunho não tem efeito fora do banco: o vencimento vai na aprovação.
+    if preenchidas and ao_preencher_prazo is not None and status == REVISAO_APROVADA:
         ao_preencher_prazo(preenchidas)
+    if ao_gravar is not None:
+        ao_gravar(
+            ResultadoGravacao(
+                ata_id=ata_id,
+                arquivo_origem=nome_arquivo_origem,
+                nova=not existente,
+                conteudo_mudou=mudou,
+                status_anterior=status_anterior,
+                status_revisao=status,
+                total_tarefas=total_tarefas,
+                sincronizacao=sincronizacao,
+            )
+        )
     return ata_id
 
 
@@ -620,7 +786,7 @@ def _status(valor: str | StatusTarefa) -> StatusTarefa:
 
 
 _SQL_SELECIONAR_TAREFAS = """
-SELECT t.*, r.arquivo_origem, r.data_reuniao, r.tipo_reuniao
+SELECT t.*, r.arquivo_origem, r.data_reuniao, r.tipo_reuniao, r.status_revisao
 FROM tarefas t JOIN reunioes r ON r.id = t.ata_id
 """
 
@@ -644,6 +810,7 @@ def _linha_para_tarefa(linha: sqlite3.Row) -> TarefaRegistrada:
         trello_url=linha["trello_url"],
         ultimo_followup_em=linha["ultimo_followup_em"],
         total_followups=linha["total_followups"],
+        status_revisao=linha["status_revisao"],
     )
 
 
@@ -664,6 +831,7 @@ def listar_tarefas(
     responsavel: str | None = None,
     vencidas: bool = False,
     hoje: date | None = None,
+    somente_aprovadas: bool = False,
 ) -> list[TarefaRegistrada]:
     """Tarefas registradas, das com prazo mais próximo às sem prazo.
 
@@ -671,9 +839,14 @@ def listar_tarefas(
     - `responsavel`: só as desse responsável (ignora caixa e acentos).
     - `vencidas`: só as pendentes/em andamento com prazo anterior a `hoje`
       (padrão: a data de hoje).
+    - `somente_aprovadas`: só as de atas aprovadas (a listagem da CLI mostra
+      todas, marcando as de rascunho).
     """
     filtro_status = _status(status) if status is not None else None
     condicoes, parametros = [], []
+    if somente_aprovadas:
+        condicoes.append("r.status_revisao = ?")
+        parametros.append(REVISAO_APROVADA)
     if filtro_status is not None:
         condicoes.append("t.status = ?")
         parametros.append(filtro_status.value)
@@ -700,8 +873,9 @@ def listar_tarefas(
 
 
 def tarefas_vencidas(hoje: date) -> list[TarefaRegistrada]:
-    """Tarefas pendentes ou em andamento com `prazo_data` anterior a `hoje`."""
-    return listar_tarefas(vencidas=True, hoje=hoje)
+    """Tarefas pendentes ou em andamento com `prazo_data` anterior a `hoje`,
+    só de atas aprovadas (rascunho e rejeitada não entram na cobrança)."""
+    return listar_tarefas(vencidas=True, hoje=hoje, somente_aprovadas=True)
 
 
 def buscar_tarefa(tarefa_id: int) -> TarefaRegistrada:
@@ -740,13 +914,14 @@ def atualizar_status(tarefa_id: int, novo_status: str | StatusTarefa) -> TarefaR
 
 
 def tarefas_sem_cartao(ata_id: int | None = None) -> list[TarefaRegistrada]:
-    """Tarefas que ainda podem virar cartão: sem `trello_card_id` e não canceladas.
+    """Tarefas que ainda podem virar cartão: sem `trello_card_id`, não
+    canceladas e de ata aprovada.
 
     Na ordem das atas e da posição de cada tarefa na ata; com `ata_id`, só as
     dessa ata.
     """
-    condicoes = ["t.trello_card_id IS NULL", "t.status != ?"]
-    parametros: list = [StatusTarefa.CANCELADA.value]
+    condicoes = ["t.trello_card_id IS NULL", "t.status != ?", "r.status_revisao = ?"]
+    parametros: list = [StatusTarefa.CANCELADA.value, REVISAO_APROVADA]
     if ata_id is not None:
         condicoes.append("t.ata_id = ?")
         parametros.append(ata_id)
@@ -860,19 +1035,25 @@ def _uma_por_reuniao(linhas: list[sqlite3.Row]) -> list[sqlite3.Row]:
     return unicas
 
 
-def buscar_atas_por_palavra_chave(palavra: str) -> list[dict]:
+def buscar_atas_por_palavra_chave(palavra: str, somente_aprovadas: bool = True) -> list[dict]:
     """Devolve os registros cuja ata contém todas as palavras do termo.
 
     A busca ignora maiúsculas e acentos. Os mais recentes vêm primeiro, e
     cada reunião aparece uma vez só, mesmo que ainda haja atas repetidas da
-    mesma transcrição no banco.
+    mesma transcrição no banco. Por padrão, só atas aprovadas: rascunho e
+    rejeitada não entram na memória do agente.
     """
     termos = normalizar(palavra).split()
     if not termos:
         return []
+    onde, parametros = "", []
+    if somente_aprovadas:
+        onde, parametros = "WHERE status_revisao = ?", [REVISAO_APROVADA]
     inicializar_banco()
     with closing(_conectar()) as conexao:
-        linhas = conexao.execute("SELECT * FROM reunioes ORDER BY id DESC").fetchall()
+        linhas = conexao.execute(
+            f"SELECT * FROM reunioes {onde} ORDER BY id DESC", parametros
+        ).fetchall()
     linhas = _uma_por_reuniao(linhas)
     # A normalização de acentos é feita em Python: o LIKE do SQLite só
     # ignora maiúsculas em ASCII, então 'Migração' não casaria com 'migracao'.
@@ -885,3 +1066,174 @@ def buscar_atas_por_palavra_chave(palavra: str) -> list[dict]:
             for termo in termos
         )
     ]
+
+
+# ── Revisão humana das atas ──────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class AtaRegistrada:
+    """Uma ata do histórico, com a situação da revisão."""
+
+    id: int
+    arquivo_origem: str
+    data_registro: str
+    status_revisao: str
+    revisada_em: str | None
+    revisada_por: str | None
+    motivo_rejeicao: str | None
+    ata: Ata
+    total_tarefas: int = 0
+
+
+_SQL_SELECIONAR_ATAS = """
+SELECT r.*, (SELECT COUNT(*) FROM tarefas t WHERE t.ata_id = r.id) AS total_tarefas
+FROM reunioes r
+"""
+
+
+def _linha_para_ata(linha: sqlite3.Row) -> AtaRegistrada:
+    return AtaRegistrada(
+        id=linha["id"],
+        arquivo_origem=linha["arquivo_origem"],
+        data_registro=linha["data_registro"],
+        status_revisao=linha["status_revisao"],
+        revisada_em=linha["revisada_em"],
+        revisada_por=linha["revisada_por"],
+        motivo_rejeicao=linha["motivo_rejeicao"],
+        ata=Ata.model_validate(_linha_para_registro(linha)["ata"]),
+        total_tarefas=linha["total_tarefas"],
+    )
+
+
+def status_revisao_valido(status: str) -> str:
+    valor = str(status).strip().casefold()
+    if valor not in STATUS_REVISAO:
+        raise RevisaoError(
+            f"Status de revisão inválido: '{status}'. Use um destes: {', '.join(STATUS_REVISAO)}."
+        )
+    return valor
+
+
+def listar_atas(status: str | None = None) -> list[AtaRegistrada]:
+    """Atas do histórico, das mais recentes às mais antigas."""
+    onde, parametros = "", []
+    if status is not None:
+        onde, parametros = "WHERE r.status_revisao = ?", [status_revisao_valido(status)]
+    inicializar_banco()
+    with closing(_conectar()) as conexao:
+        linhas = conexao.execute(
+            f"{_SQL_SELECIONAR_ATAS} {onde} ORDER BY r.id DESC", parametros
+        ).fetchall()
+    return [_linha_para_ata(linha) for linha in linhas]
+
+
+def buscar_ata(ata_id: int) -> AtaRegistrada:
+    """A ata com esse id, ou AtaNaoEncontradaError."""
+    inicializar_banco()
+    with closing(_conectar()) as conexao:
+        linha = conexao.execute(f"{_SQL_SELECIONAR_ATAS} WHERE r.id = ?", (ata_id,)).fetchone()
+    if linha is None:
+        raise AtaNaoEncontradaError(f"Ata {ata_id} não encontrada.")
+    return _linha_para_ata(linha)
+
+
+def situacao_da_transcricao(transcricao: str) -> tuple[int, str] | None:
+    """(id, status_revisao) da ata gravada para esta transcrição, se houver."""
+    ata_id = id_da_ata_da_transcricao(transcricao)
+    if ata_id is None:
+        return None
+    with closing(_conectar()) as conexao:
+        linha = conexao.execute(
+            "SELECT status_revisao FROM reunioes WHERE id = ?", (ata_id,)
+        ).fetchone()
+    return (ata_id, linha["status_revisao"]) if linha else None
+
+
+def _erro_de_transicao(ata_id: int, atual: str, acao: str) -> RevisaoError:
+    if acao == "aprovar" and atual == REVISAO_APROVADA:
+        return RevisaoError(f"A ata #{ata_id} já está aprovada.")
+    if acao == "aprovar":
+        return RevisaoError(
+            f"A ata #{ata_id} foi rejeitada. Para revisá-la de novo, analise a "
+            "transcrição outra vez: a nova versão volta como rascunho."
+        )
+    return RevisaoError(f"A ata #{ata_id} já está rejeitada.")
+
+
+def aprovar_ata(ata_id: int, por: str) -> AtaRegistrada:
+    """Rascunho → aprovada, gravando quem e quando. Só aprova rascunho."""
+    inicializar_banco()
+    with closing(_conectar()) as conexao, conexao:
+        linha = conexao.execute(
+            "SELECT status_revisao FROM reunioes WHERE id = ?", (ata_id,)
+        ).fetchone()
+        if linha is None:
+            raise AtaNaoEncontradaError(f"Ata {ata_id} não encontrada.")
+        if linha["status_revisao"] != REVISAO_RASCUNHO:
+            raise _erro_de_transicao(ata_id, linha["status_revisao"], "aprovar")
+        conexao.execute(
+            "UPDATE reunioes SET status_revisao = ?, revisada_em = ?, revisada_por = ?, "
+            "motivo_rejeicao = NULL WHERE id = ? AND status_revisao = ?",
+            (REVISAO_APROVADA, _agora(), por, ata_id, REVISAO_RASCUNHO),
+        )
+    return buscar_ata(ata_id)
+
+
+def rejeitar_ata(
+    ata_id: int, motivo: str, por: str
+) -> tuple[AtaRegistrada, str, list[tuple[int, str]]]:
+    """Rascunho (ou aprovada) → rejeitada, cancelando as tarefas em aberto.
+
+    Numa transação só: a ata muda de status e as tarefas pendentes ou em
+    andamento viram canceladas (concluídas ficam como estão: registram
+    trabalho feito). Devolve (ata, status anterior, [(tarefa_id, status
+    anterior)]). Os cartões do Trello ficam com quem chama, depois do commit.
+    """
+    motivo = (motivo or "").strip()
+    if not motivo:
+        raise RevisaoError("Informe o motivo da rejeição.")
+    inicializar_banco()
+    agora = _agora()
+    abertos = [s.value for s in STATUS_EM_ABERTO]
+    with closing(_conectar()) as conexao, conexao:
+        linha = conexao.execute(
+            "SELECT status_revisao FROM reunioes WHERE id = ?", (ata_id,)
+        ).fetchone()
+        if linha is None:
+            raise AtaNaoEncontradaError(f"Ata {ata_id} não encontrada.")
+        anterior = linha["status_revisao"]
+        if anterior == REVISAO_REJEITADA:
+            raise _erro_de_transicao(ata_id, anterior, "rejeitar")
+        conexao.execute(
+            "UPDATE reunioes SET status_revisao = ?, revisada_em = ?, revisada_por = ?, "
+            "motivo_rejeicao = ? WHERE id = ?",
+            (REVISAO_REJEITADA, agora, por, motivo, ata_id),
+        )
+        canceladas = [
+            (t["id"], t["status"])
+            for t in conexao.execute(
+                f"SELECT id, status FROM tarefas WHERE ata_id = ? AND status IN "
+                f"({', '.join('?' for _ in abertos)}) ORDER BY posicao",
+                (ata_id, *abertos),
+            ).fetchall()
+        ]
+        conexao.executemany(
+            "UPDATE tarefas SET status = ?, atualizada_em = ?, concluida_em = NULL WHERE id = ?",
+            [(StatusTarefa.CANCELADA.value, agora, tarefa_id) for tarefa_id, _ in canceladas],
+        )
+    return buscar_ata(ata_id), anterior, canceladas
+
+
+def tarefas_com_cartao_e_prazo(ata_id: int) -> list[int]:
+    """Ids das tarefas da ata com cartão no Trello e prazo_data (para o vencimento)."""
+    inicializar_banco()
+    with closing(_conectar()) as conexao:
+        return [
+            linha["id"]
+            for linha in conexao.execute(
+                "SELECT id FROM tarefas WHERE ata_id = ? AND trello_card_id IS NOT NULL "
+                "AND prazo_data IS NOT NULL ORDER BY posicao",
+                (ata_id,),
+            ).fetchall()
+        ]

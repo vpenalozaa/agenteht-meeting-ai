@@ -56,6 +56,9 @@ def cli(tmp_path, monkeypatch):
     # Sem ler o .env real: a URL do webhook só vem do ambiente do teste.
     monkeypatch.setattr(main, "load_dotenv", lambda *args, **kwargs: False)
     monkeypatch.delenv("N8N_WEBHOOK_URL", raising=False)
+    # Estes testes cobrem o envio logo após gerar a ata: revisão humana
+    # desligada (com ela ligada, o envio só acontece na aprovação).
+    monkeypatch.setenv("AGENTEHT_REVISAO", "0")
     monkeypatch.setattr(sys, "argv", ["main.py", str(transcricao), "--html"])
     return cli
 

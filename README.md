@@ -6,6 +6,12 @@ estruturada** com resumo, decisões, tarefas com responsáveis e prazos, riscos
 e perguntas em aberto, guarda o histórico das reuniões e envia a ata por
 e-mail automaticamente.
 
+Governança: a ata gerada pela IA nasce como **rascunho** e só tem efeito
+(e-mail, cartões no Trello, cobrança, memória do agente) depois de aprovada
+por uma pessoa, e tudo o que o sistema faz fica num **log de auditoria
+append-only e verificável** (cadeia de hashes SHA-256). Veja
+[Governança: auditoria e revisão humana](#governança-auditoria-e-revisão-humana).
+
 Veja uma ata gerada a partir de uma reunião fictícia em
 [`docs/exemplo_ata.html`](docs/exemplo_ata.html) (baixe e abra no navegador).
 
@@ -29,7 +35,9 @@ flowchart LR
     end
 
     GOUT --> ATA["Ata validada<br/>(Pydantic)"]
-    ATA -->|"hash da transcrição:<br/>nova ou atualiza a existente"| DB
+    ATA -->|"hash da transcrição:<br/>nova ou atualiza a existente<br/>(rascunho se AGENTEHT_REVISAO=1)"| DB
+    REV["CLI: atas aprovar / rejeitar<br/>(revisão humana)"] -->|"status_revisao"| DB
+    REV -->|"aprovada: HTML + n8n<br/>e Trello"| HTML
     ATA -->|"mesma transação"| TAREFAS[("SQLite<br/>tarefas + status")]
     DB -. "ata_id" .- TAREFAS
     CLI["CLI: tarefas listar<br/>tarefas status"] <--> TAREFAS
@@ -42,10 +50,18 @@ flowchart LR
     TAREFAS --> FUP
     FUP -->|"webhook /followup<br/>(marca só se 2xx)"| N8N
     N8N --> COBRANCA["E-mail de cobrança<br/>(um por responsável)"]
-    ATA --> HTML["output/ata_*.html"]
+    ATA -->|"aprovada (ou revisão desligada)"| HTML["output/ata_*.html"]
+    ATA -.->|"rascunho: só o HTML<br/>com aviso, nada é enviado"| RASC["output/ata_*_rascunho.html"]
     HTML -->|"webhook"| N8N["n8n"]
     N8N --> EMAIL["E-mail"]
+    AUD[("SQLite<br/>auditoria<br/>append-only + hash")]
+    DB -. "eventos" .-> AUD
+    TRELLO -. "eventos" .-> AUD
+    FUP -. "eventos" .-> AUD
 ```
+
+Só tarefas de **atas aprovadas** entram no Trello, no follow-up e na busca
+no histórico (memória do agente).
 
 ## Decisões técnicas
 
@@ -96,6 +112,18 @@ flowchart LR
   tarefa não é cobrada de novo antes de um intervalo mínimo; e uma tarefa só
   conta como cobrada depois que o n8n confirma o recebimento. Veja
   [Follow-up de tarefas vencidas](#follow-up-de-tarefas-vencidas).
+- **Revisão humana antes de qualquer efeito:** com `AGENTEHT_REVISAO=1` (o
+  padrão), a ata da IA é gravada como rascunho e não dispara e-mail, não
+  cria cartões, não entra na cobrança nem na memória do agente até alguém
+  rodar `atas aprovar`. Valor desconhecido mantém a revisão ligada: na
+  dúvida, nada sai sem aprovação.
+- **Auditoria verificável e mínima:** cada evento vira uma linha da tabela
+  `auditoria` com o hash SHA-256 da linha anterior; triggers do SQLite
+  bloqueiam UPDATE e DELETE e `auditoria verificar` recalcula a cadeia. Uma
+  função central de sanitização garante que nenhum texto da reunião, e-mail
+  completo, chave ou token entre no log. Falha ao auditar nunca derruba o
+  fluxo nem perde a ata. Veja
+  [Governança](#governança-auditoria-e-revisão-humana).
 - **Rotação automática de modelos:** com cota diária esgotada ou instabilidade
   persistente, o agente passa para o próximo modelo da lista, levando as
   consultas ao histórico já feitas. Veja [Limites do plano gratuito do
@@ -131,6 +159,7 @@ AgenteHT/
 ├── docs/           # exemplo de ata gerada (reunião fictícia)
 ├── assets/         # logo usada na ata em HTML
 ├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
+├── data/           # agenteht.db (atas, tarefas, auditoria), backups e logs (fora do controle de versão)
 ├── requirements.txt
 ├── .env.example    # modelo de variáveis de ambiente
 └── README.md
@@ -262,7 +291,20 @@ copy .env.example .env
 
    Veja [Follow-up de tarefas vencidas](#follow-up-de-tarefas-vencidas).
 
-10. **Rode os testes**:
+10. **Revise as atas e confira a auditoria** (com a revisão ligada, o padrão,
+    a ata nasce rascunho):
+
+    ```powershell
+    python src/main.py atas listar --status rascunho
+    python src/main.py atas ver 12
+    python src/main.py atas aprovar 12                       # e-mail e Trello: só agora
+    python src/main.py atas rejeitar 12 --motivo "responsáveis trocados"
+    python src/main.py auditoria verificar
+    ```
+
+    Veja [Governança: auditoria e revisão humana](#governança-auditoria-e-revisão-humana).
+
+11. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
@@ -739,6 +781,104 @@ Start-ScheduledTask -TaskName "AgenteHT - Follow-up de tarefas vencidas"   # rod
 Se o PowerShell bloquear o script, rode-o com
 `powershell -ExecutionPolicy Bypass -File .\scripts\agendar_followup.ps1`.
 
+## Governança: auditoria e revisão humana
+
+### Revisão humana
+
+Cada ata tem `status_revisao` (`rascunho`, `aprovada` ou `rejeitada`),
+`revisada_em`, `revisada_por` (texto livre; padrão: o usuário do sistema) e
+`motivo_rejeicao`. A variável `AGENTEHT_REVISAO` do `.env` decide o que
+acontece com a ata gerada pela IA:
+
+| `AGENTEHT_REVISAO` | Ata gerada | E-mail (n8n) | Trello | Follow-up e memória |
+| --- | --- | --- | --- | --- |
+| `1` (padrão, ou ausente) | rascunho | só ao aprovar | só ao aprovar | só depois de aprovada |
+| `0` | aprovada automaticamente (auditado) | na hora, como antes | na hora, se ligado | na hora |
+
+**Rascunho:** `python src/main.py <transcrição> --html` grava a ata, mostra
+no terminal e salva `output/ata_*_rascunho.html` com a faixa **"RASCUNHO —
+aguardando revisão"**. Nada é enviado: nem o aviso ao n8n, nem os cartões
+(mesmo com `--trello`), nem a cobrança; a busca no histórico do agente não
+enxerga a ata. `tarefas listar` continua mostrando as tarefas dela, marcadas
+como "ata em rascunho".
+
+**Aprovar** (`atas aprovar ID [--por NOME] [--trello]`): só aprova rascunho.
+Depois de gravar a aprovação, gera o HTML de novo sem a faixa, avisa o n8n
+(e-mail) e, com `--trello` ou `TRELLO_ENVIO_AUTOMATICO=1`, cria os cartões.
+Prazos preenchidos enquanto a ata era rascunho são levados aos cartões que já
+existiam. Uma falha no n8n ou no Trello vira aviso e não desfaz a aprovação.
+
+**Rejeitar** (`atas rejeitar ID --motivo "..." [--por NOME]`): o motivo é
+obrigatório. As tarefas pendentes e em andamento viram canceladas e os
+cartões delas são arquivados no Trello (falha lá só gera aviso); tarefas
+concluídas ficam como estão. A ata sai da memória do agente. Dá para
+rejeitar um rascunho ou uma ata já aprovada; uma ata rejeitada não pode ser
+aprovada: analise a transcrição de novo para gerar outro rascunho.
+
+**Reanálise:** se a mesma transcrição for analisada de novo e o conteúdo da
+ata mudar, ela volta para rascunho (com a revisão ligada) e as tarefas dela
+saem do Trello e da cobrança até nova aprovação; isso fica na auditoria.
+Sem mudança de conteúdo, o status não muda.
+
+**Migração:** na primeira execução depois desta versão, as atas que já
+existiam viram `aprovada`, com `revisada_por` = "legado (anterior à revisão
+humana)", e a migração é registrada na auditoria (`migracao_revisao`, com os
+ids). Antes, um backup automático vai para `data/backups/`.
+
+| Comando | O que faz |
+| --- | --- |
+| `atas listar [--status rascunho\|aprovada\|rejeitada]` | lista as atas e a situação da revisão |
+| `atas ver ID` | mostra a ata como no terminal, com a revisão |
+| `atas aprovar ID [--por NOME] [--trello]` | aprova e executa as ações automáticas |
+| `atas rejeitar ID --motivo "..." [--por NOME]` | rejeita e cancela as tarefas em aberto |
+
+### Auditoria
+
+A tabela `auditoria` (no mesmo `data/agenteht.db`) guarda um evento por
+linha: `id`, `criado_em` (UTC), `evento`, `entidade`, `entidade_id`,
+`detalhes` (JSON), `hash_anterior` e `hash`, onde
+
+```
+hash = SHA-256(hash_anterior + JSON canônico de [id, criado_em, evento, entidade, entidade_id, detalhes])
+```
+
+A primeira linha usa 64 zeros como `hash_anterior`. Triggers do SQLite
+bloqueiam `UPDATE` e `DELETE` na tabela (append-only).
+
+**Eventos registrados:** `ata_gerada`, `ata_atualizada` (reanálise),
+`ata_voltou_para_rascunho`, `ata_aprovada` (manual ou automática),
+`ata_rejeitada`, `email_ata_enviado` / `email_ata_falhou` (aviso ao n8n),
+`tarefa_status_alterado`, `trello_cartao_criado` / `_movido` / `_arquivado`,
+`trello_vencimento_atualizado`, `trello_falhou`, `followup_executado` (só
+contagens e destinos mascarados), `deduplicacao_aplicada` e
+`migracao_revisao`. Simulações (`--simular`, `deduplicar` sem `--aplicar`)
+não são auditadas.
+
+**Minimização:** toda gravação passa por `auditoria.sanitizar()`, que
+mascara e-mails (`f***@exemplo.com`), remove chaves e tokens (formatos do
+Trello e do Gemini, hex longo, `token=...` em URLs, `Bearer`/`OAuth`, e os
+valores de `GEMINI_API_KEY`, `TRELLO_API_KEY` e `TRELLO_TOKEN` do ambiente),
+omite campos de conteúdo (`transcricao`, `resumo`, `descricao`...) e corta
+textos longos. A auditoria guarda só ids, contagens, status, nomes de arquivo
+e e-mails mascarados; nem a URL do cartão do Trello entra, porque ela leva o
+texto da tarefa.
+
+**Falha tolerada:** se a auditoria não puder ser gravada (banco travado,
+disco), o evento vai como aviso para `data/auditoria.log` e para o
+terminal, e o fluxo segue: a ata, o status e os envios não são desfeitos.
+
+| Comando | O que faz |
+| --- | --- |
+| `auditoria listar [--evento NOME] [--limite N]` | eventos mais recentes primeiro (padrão 20) |
+| `auditoria verificar` | recalcula a cadeia; aponta o primeiro registro adulterado ou confirma que está íntegra (código de saída 1 se adulterada) |
+
+**O que a cadeia garante (e o que não garante):** alterar, apagar ou inserir
+uma linha no meio é detectado a partir daquela linha. Quem tem acesso ao
+arquivo ainda pode remover os triggers e reescrever a cadeia inteira de forma
+coerente, ou apagar as últimas linhas; sem uma âncora externa, isso não é
+detectável. Por isso `auditoria verificar` mostra o último hash: anote-o (ou
+guarde fora da máquina) para comparar depois.
+
 ## Limitações conhecidas
 
 - **Similaridade não é semântica:** a correspondência de tarefas compara
@@ -762,6 +902,14 @@ Se o PowerShell bloquear o script, rode-o com
   precisa ter o mesmo nome na ata e em `config/responsaveis.json` (sem
   diferença de acento ou caixa): "Júlia" e "Júlia Santos" não casam.
 
+- **Auditoria sem âncora externa:** a cadeia de hashes detecta adulteração no
+  meio do log, mas não a reescrita completa nem o corte das últimas linhas
+  por quem tem acesso ao arquivo. Guarde o último hash de `auditoria
+  verificar` fora da máquina para ter essa garantia.
+- **Ata rejeitada reanalisada:** a nova versão volta como rascunho, mas as
+  tarefas canceladas pela rejeição continuam canceladas (a reanálise nunca
+  muda status de tarefa). Reabra as que valerem com `tarefas status ID
+  pendente`.
 - **Microsoft Graph ainda não integrado:** o agente não busca as
   transcrições direto do Teams. A integração via Graph API depende de
   permissões de administrador no Microsoft 365; até lá, a transcrição é
@@ -806,6 +954,8 @@ Se o PowerShell bloquear o script, rode-o com
   - ✅ Follow-up automático das tarefas vencidas por e-mail (n8n +
     Agendador do Windows). *(concluída)*
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
+  - ✅ Log de auditoria append-only e verificável, e revisão humana das atas
+    (rascunho → aprovada/rejeitada) antes de qualquer efeito. *(concluída)*
 
 > Status atual: **Fase 4 em andamento — importação de transcrições do Teams
 > (`.vtt` e `.docx`) concluída; integração via Graph API pendente.**

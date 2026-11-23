@@ -422,8 +422,9 @@ def _banco_com_duplicatas() -> dict[str, int]:
 
 
 def _dump() -> list[str]:
+    """O banco inteiro, menos a auditoria (que ganha uma linha a cada --aplicar)."""
     with sqlite3.connect(database.DB_PATH) as conexao:
-        return list(conexao.iterdump())
+        return [linha for linha in conexao.iterdump() if '"auditoria"' not in linha]
 
 
 def test_limpeza_em_simulacao_nao_altera_nada():

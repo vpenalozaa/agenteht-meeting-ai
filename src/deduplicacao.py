@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import auditoria
 import database
 from database import (
     colunas_externas,
@@ -350,4 +351,20 @@ def deduplicar(aplicar: bool = False) -> RelatorioDeduplicacao:
         preparar_banco(conexao)
         relatorio = _deduplicar_na_conexao(conexao, aplicado=True)
     relatorio.backup = backup
+    auditoria.registrar(
+        auditoria.DEDUPLICACAO_APLICADA, "banco", None,
+        {
+            "atas_antes": relatorio.atas_antes,
+            "atas_depois": relatorio.atas_depois,
+            "tarefas_antes": relatorio.tarefas_antes,
+            "tarefas_depois": relatorio.tarefas_depois,
+            "grupos": len(relatorio.grupos),
+            "tarefas_unificadas": relatorio.tarefas_unificadas,
+            "tarefas_movidas": relatorio.tarefas_movidas,
+            "tarefas_descartadas": relatorio.tarefas_descartadas,
+            "parecidas": len(relatorio.parecidas),
+            "conflitos": len(relatorio.conflitos),
+            "backup": backup.name,
+        },
+    )
     return relatorio

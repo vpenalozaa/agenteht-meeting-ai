@@ -50,6 +50,7 @@ from models import Ata
 from prompt import SYSTEM_PROMPT
 from database import salvar_ata
 from integracao_trello import avisar_vencimentos
+from revisao import auditar_gravacao, revisao_ligada
 from tools import buscar_reuniao_anterior
 
 # Modelo padrão; pode ser sobrescrito no .env com GEMINI_MODEL.
@@ -347,13 +348,18 @@ def analisar_reuniao(
     # A ata já foi gerada; falha ao gravar o histórico não deve descartá-la.
     try:
         # A transcrição identifica a reunião: reanalisá-la atualiza a mesma ata.
-        # Tarefas com cartão que ganharem prazo_data têm o vencimento levado
-        # ao Trello depois do commit; falha lá só gera aviso.
+        # Com a revisão ligada (AGENTEHT_REVISAO, padrão 1), ela é gravada como
+        # rascunho e só tem efeito depois de aprovada. Tarefas com cartão que
+        # ganharem prazo_data têm o vencimento levado ao Trello depois do
+        # commit (só se a ata estiver aprovada); falha lá só gera aviso. A
+        # gravação é auditada (auditar_gravacao nunca levanta erro).
         salvar_ata(
             ata,
             arquivo_origem,
             transcricao=contexto.transcricao,
             ao_preencher_prazo=avisar_vencimentos,
+            revisao=revisao_ligada(),
+            ao_gravar=auditar_gravacao,
         )
     except OSError as erro:
         print(f"⚠️  Não foi possível salvar a ata no histórico: {erro}", file=sys.stderr)
