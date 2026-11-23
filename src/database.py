@@ -33,6 +33,10 @@ transação e depois de um backup automático em data/backups/ (veja
 `inicializar_banco`). Como não são colunas próprias da tarefa, a
 deduplicação as trata como vínculo externo: tarefa com cartão nunca é
 descartada.
+
+Follow-up: `ultimo_followup_em` (nula) e `total_followups` (0) registram as
+cobranças enviadas. Bancos anteriores ganham as colunas do mesmo jeito (backup
++ transação). Elas são colunas próprias da tarefa, não vínculo externo.
 """
 
 import hashlib
@@ -72,6 +76,8 @@ CREATE TABLE IF NOT EXISTS tarefas (
     concluida_em  TEXT,
     trello_card_id TEXT,
     trello_url    TEXT,
+    ultimo_followup_em TEXT,
+    total_followups INTEGER NOT NULL DEFAULT 0,
     UNIQUE (ata_id, posicao)
 )
 """
@@ -108,6 +114,8 @@ class TarefaRegistrada:
     tipo_reuniao: str | None = None
     trello_card_id: str | None = None
     trello_url: str | None = None
+    ultimo_followup_em: str | None = None
+    total_followups: int = 0
 
     def prazo_exibicao(self) -> str | None:
         """Prazo original com a data em DD/MM/AAAA ao lado, como na ata."""
@@ -150,10 +158,19 @@ PASTAS_TRANSCRICOES = (_RAIZ / "samples", _RAIZ / "transcricoes")
 _COLUNAS_TAREFA = {
     "id", "ata_id", "posicao", "descricao", "responsavel", "prazo", "prazo_data",
     "status", "criada_em", "atualizada_em", "concluida_em",
+    # Follow-up: dados da própria tarefa, não vínculo com outro sistema.
+    "ultimo_followup_em", "total_followups",
 }
 
 # Colunas do vínculo com o Trello (etapa 3), acrescentadas a bancos antigos.
 COLUNAS_TRELLO = {"trello_card_id": "TEXT", "trello_url": "TEXT"}
+# Colunas do follow-up (etapa 4).
+COLUNAS_FOLLOWUP = {
+    "ultimo_followup_em": "TEXT",
+    "total_followups": "INTEGER NOT NULL DEFAULT 0",
+}
+# Tudo o que `tarefas` ganhou depois de criada, na ordem em que entrou.
+COLUNAS_TAREFAS_NOVAS = {**COLUNAS_TRELLO, **COLUNAS_FOLLOWUP}
 
 
 def normalizar(texto: str) -> str:
@@ -443,16 +460,20 @@ def _colunas(conexao: sqlite3.Connection, tabela: str) -> set[str]:
     return {linha[1] for linha in conexao.execute(f"PRAGMA table_info({tabela})")}
 
 
-def _faltam_colunas_trello(conexao: sqlite3.Connection) -> bool:
-    """A tabela `tarefas` já existe, mas é anterior ao vínculo com o Trello."""
+def _faltam_colunas_tarefas(conexao: sqlite3.Connection) -> bool:
+    """A tabela `tarefas` já existe, mas falta alguma coluna das etapas 3 ou 4."""
     existentes = _colunas(conexao, "tarefas")
-    return bool(existentes) and not COLUNAS_TRELLO.keys() <= existentes
+    return bool(existentes) and not COLUNAS_TAREFAS_NOVAS.keys() <= existentes
 
 
-def _migrar_trello(conexao: sqlite3.Connection) -> None:
-    """Acrescenta `trello_card_id` e `trello_url` (nulas) a uma `tarefas` antiga."""
+def _migrar_colunas_tarefas(conexao: sqlite3.Connection) -> None:
+    """Acrescenta a uma `tarefas` antiga as colunas do Trello e do follow-up.
+
+    `ADD COLUMN` com DEFAULT preenche as linhas existentes (total_followups=0);
+    as demais ficam nulas.
+    """
     existentes = _colunas(conexao, "tarefas")
-    for nome, tipo in COLUNAS_TRELLO.items():
+    for nome, tipo in COLUNAS_TAREFAS_NOVAS.items():
         if nome not in existentes:
             conexao.execute(f"ALTER TABLE tarefas ADD COLUMN {nome} {tipo}")
 
@@ -465,7 +486,7 @@ def preparar_banco(conexao: sqlite3.Connection) -> int:
     conexao.execute(_SQL_CRIAR_TABELA)
     _migrar(conexao)
     conexao.execute(_SQL_CRIAR_TABELA_TAREFAS)
-    _migrar_trello(conexao)
+    _migrar_colunas_tarefas(conexao)
     return _migrar_tarefas(conexao)
 
 
@@ -497,13 +518,13 @@ def _precisa_backup_antes_de_migrar() -> bool:
     if not DB_PATH.is_file():
         return False
     with closing(sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)) as conexao:
-        return _faltam_colunas_trello(conexao)
+        return _faltam_colunas_tarefas(conexao)
 
 
 def inicializar_banco() -> int:
     """Cria o banco e as tabelas, ou migra um banco antigo.
 
-    Antes de acrescentar as colunas do Trello a um banco existente, salva um
+    Antes de acrescentar colunas novas a `tarefas` num banco existente, salva um
     backup em data/backups/; se o backup falhar, nada é alterado. Criação e
     migração rodam numa única transação (BEGIN explícito: o módulo sqlite3
     não abre transação sozinho antes de ALTER/CREATE), então uma falha no
@@ -621,6 +642,8 @@ def _linha_para_tarefa(linha: sqlite3.Row) -> TarefaRegistrada:
         tipo_reuniao=linha["tipo_reuniao"],
         trello_card_id=linha["trello_card_id"],
         trello_url=linha["trello_url"],
+        ultimo_followup_em=linha["ultimo_followup_em"],
+        total_followups=linha["total_followups"],
     )
 
 
@@ -764,6 +787,25 @@ def registrar_cartao(tarefa_id: int, card_id: str, url: str | None) -> bool:
             (card_id, url, tarefa_id),
         )
     return cursor.rowcount == 1
+
+
+def registrar_followup(tarefa_ids, momento: str) -> int:
+    """Marca as tarefas como cobradas em `momento`, numa transação.
+
+    Soma 1 a `total_followups` e grava `ultimo_followup_em`. Devolve quantas
+    tarefas foram marcadas.
+    """
+    ids = list(tarefa_ids)
+    if not ids:
+        return 0
+    inicializar_banco()
+    with closing(_conectar()) as conexao, conexao:
+        cursor = conexao.executemany(
+            "UPDATE tarefas SET ultimo_followup_em = ?, "
+            "total_followups = total_followups + 1 WHERE id = ?",
+            [(momento, tarefa_id) for tarefa_id in ids],
+        )
+    return cursor.rowcount
 
 
 def ata_existe(ata_id: int) -> bool:
