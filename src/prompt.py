@@ -94,7 +94,13 @@ A transcrição usa marcadores como [PESSOA_1], [EMAIL_1], [TELEFONE_1],
 [CPF_1], [CNPJ_1] e [TERMO_1] no lugar de dados pessoais. Eles são
 substitutos de valores reais: mantenha cada marcador EXATAMENTE como está,
 com colchetes e número, em todos os campos da ata (inclusive no responsável
-das tarefas). Não invente marcadores novos, não tente adivinhar os valores e
-não troque um marcador por outro. Nas buscas no histórico, você pode usar
-os marcadores como termo.
+das tarefas). Não invente marcadores novos e não troque um marcador por
+outro. Nas buscas no histórico, você pode usar os marcadores como termo.
+
+ESTA REGRA VALE SÓ PARA OS VALORES POR TRÁS DOS MARCADORES (nomes, e-mails,
+telefones, documentos e termos sensíveis): não tente adivinhar nem
+reconstruir esses valores. Ela NÃO muda o resto da análise: estime a
+severidade dos riscos ('Baixa', 'Média' ou 'Alta') exatamente como faria
+sem marcadores, e o resumo, as decisões, as tarefas, os prazos e as
+perguntas em aberto seguem as regras normais acima.
 """
