@@ -242,13 +242,31 @@ def descricao_do_cartao(tarefa) -> str:
     )
 
 
-def vencimento_do_cartao(tarefa) -> str | None:
-    """`prazo_data` como due do Trello, ao meio-dia UTC (9h em Brasília).
+def vencimento(prazo_data: str | None) -> str | None:
+    """"AAAA-MM-DD" como due do Trello, ao meio-dia UTC (9h em Brasília).
 
     Só a data (meia-noite UTC) apareceria no Trello como o dia anterior no
     fuso de Brasília.
     """
-    return f"{tarefa.prazo_data}T12:00:00.000Z" if tarefa.prazo_data else None
+    return f"{prazo_data}T12:00:00.000Z" if prazo_data else None
+
+
+def vencimento_do_cartao(tarefa) -> str | None:
+    return vencimento(tarefa.prazo_data)
+
+
+def atualizar_vencimento(
+    card_id: str, prazo_data: str, config: ConfigTrello | None = None
+) -> None:
+    """Define a data de entrega do cartão a partir do `prazo_data` da tarefa."""
+    config = config or carregar_config()
+    _requisitar(
+        "PUT",
+        f"/cards/{card_id}",
+        f"atualizar o vencimento do cartão {card_id}",
+        config,
+        {"due": vencimento(prazo_data)},
+    )
 
 
 def criar_cartao(tarefa, lista_id: str | None = None, config: ConfigTrello | None = None) -> Cartao:

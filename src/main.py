@@ -53,7 +53,12 @@ from datas import data_iso, formatar_br, interpretar_data
 from deduplicacao import RelatorioDeduplicacao, deduplicar
 from exportar_html import salvar_html
 from importar_teams import eh_transcricao_teams, importar_transcricao
-from integracao_trello import RelatorioEnvio, enviar_tarefas, sincronizar_status
+from integracao_trello import (
+    RelatorioEnvio,
+    avisar_vencimentos,
+    enviar_tarefas,
+    sincronizar_status,
+)
 from models import Ata, StatusTarefa
 from transcricao import obter_transcricao
 
@@ -549,8 +554,10 @@ def _criar_parser_deduplicar() -> argparse.ArgumentParser:
         prog=f"python src/main.py {COMANDO_DEDUPLICAR}",
         description=(
             "Unifica as atas da mesma reunião (mesma transcrição analisada mais de "
-            "uma vez). Fica a ata mais recente; tarefas equivalentes viram uma só, "
-            "com o status mais avançado. Sem --aplicar, só mostra o que seria feito."
+            "uma vez) e as tarefas parecidas dentro de cada ata (paráfrases de "
+            "reanálises). Fica a ata mais recente e a tarefa com mais vínculo e "
+            "status mais avançado, completada com o prazo e o responsável que faltem. "
+            "Sem --aplicar, só mostra o que seria feito."
         ),
         formatter_class=_FormatadorPt,
         add_help=False,
@@ -583,6 +590,22 @@ def imprimir_relatorio_deduplicacao(relatorio: RelatorioDeduplicacao) -> None:
             f"({_lista_de_ids(sorted((*grupo.descartadas, grupo.mantida)))}) "
             f"→ fica a #{grupo.mantida} (registrada em {_momento_br(grupo.mantida_em)})"
         )
+    if relatorio.parecidas:
+        print()
+        print("Tarefas parecidas na mesma ata (fica a da direita):")
+    for item in relatorio.parecidas:
+        ganhos = f"  + {', '.join(item.completados)}" if item.completados else ""
+        print(
+            f"• ata #{item.ata_id}: #{item.removida} → #{item.mantida} "
+            f"(similaridade {item.nota:.2f}){ganhos}"
+        )
+        print(f"    sai:  {item.descricao_removida}")
+        print(f"    fica: {item.descricao_mantida}")
+    if relatorio.conflitos:
+        print()
+        print("⚠️  Parecidas, mas cada uma com o seu cartão (resolva à mão):")
+        for item in relatorio.conflitos:
+            print(f"• ata #{item.ata_id}: #{item.mantida} e #{item.removida}")
     print()
     print(f"Atas:    {relatorio.atas_antes} → {relatorio.atas_depois}")
     print(
@@ -590,12 +613,13 @@ def imprimir_relatorio_deduplicacao(relatorio: RelatorioDeduplicacao) -> None:
         f"({relatorio.tarefas_unificadas} unificadas, {relatorio.tarefas_movidas} "
         f"movidas para a ata mantida, {relatorio.tarefas_descartadas} descartadas)"
     )
+    print(f"Tarefas parecidas unificadas na mesma ata: {len(relatorio.parecidas)}")
     if relatorio.atas_sem_hash:
         print(
             f"⚠️  {relatorio.atas_sem_hash} ata(s) sem a transcrição de origem: não "
             "dá para saber se são repetidas, então ficam como estão."
         )
-    if not relatorio.aplicado and relatorio.grupos:
+    if not relatorio.aplicado and (relatorio.grupos or relatorio.parecidas):
         print()
         print(f"Para aplicar: python src/main.py {COMANDO_DEDUPLICAR} --aplicar")
     print()
@@ -610,6 +634,9 @@ def comando_deduplicar(argumentos: list[str]) -> int:
         print(f"❌  Não foi possível deduplicar o banco: {erro}", file=sys.stderr)
         return 1
     imprimir_relatorio_deduplicacao(relatorio)
+    if relatorio.aplicado and relatorio.prazo_data_preenchido:
+        # O banco já está gravado; o Trello só acompanha (falha vira aviso).
+        avisar_vencimentos(relatorio.prazo_data_preenchido)
     return 0
 
 

@@ -23,9 +23,9 @@ tabela na inicialização, populada a partir do JSON das atas já salvas (veja
 
 Deduplicação: cada ata guarda `hash_transcricao`, o SHA-256 da transcrição
 normalizada. Analisar de novo a mesma transcrição atualiza a ata existente
-em vez de criar outra, e as tarefas são sincronizadas pela chave
-descrição + responsável (veja `salvar_ata` e `_sincronizar_tarefas`). A
-limpeza das repetições antigas fica em deduplicacao.py.
+em vez de criar outra, e as tarefas são casadas com as já gravadas por
+similaridade da descrição + mesmo responsável (veja `_sincronizar_tarefas` e
+similaridade.py). A limpeza das repetições antigas fica em deduplicacao.py.
 
 Trello: `tarefas` tem `trello_card_id` e `trello_url` (nulos até a tarefa
 virar cartão). Bancos anteriores ganham as colunas na inicialização, numa
@@ -45,8 +45,11 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
+from collections.abc import Callable
+
 from datas import data_iso, interpretar_data
 from models import Ata, StatusTarefa, Tarefa
+from similaridade import parear
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "agenteht.db"
 
@@ -319,6 +322,25 @@ class ResultadoSincronizacao:
     novas: int = 0
     removidas: int = 0
     preservadas: int = 0  # sumiram da reanálise, mas têm status ou vínculo
+    # Tarefas já existentes que ganharam prazo_data nesta reanálise.
+    prazo_data_preenchido: tuple[int, ...] = ()
+
+
+def completar_tarefa(existente, responsavel: str | None, prazo: str | None,
+                     prazo_data: str | None) -> dict:
+    """Campos que a tarefa `existente` ganha de uma versão equivalente.
+
+    Só completa o que está vazio (responsável, prazo em texto, prazo_data);
+    nunca sobrescreve um valor já gravado nem mexe na descrição.
+    """
+    mudancas = {}
+    if not existente["responsavel"] and responsavel:
+        mudancas["responsavel"] = responsavel
+    if not existente["prazo"] and prazo:
+        mudancas["prazo"] = prazo
+    if not existente["prazo_data"] and prazo_data:
+        mudancas["prazo_data"] = prazo_data
+    return mudancas
 
 
 def _sincronizar_tarefas(
@@ -326,48 +348,56 @@ def _sincronizar_tarefas(
 ) -> ResultadoSincronizacao:
     """Aplica a lista de tarefas de uma reanálise às tarefas já gravadas.
 
-    - Mesma chave (`chave_tarefa`): mantém id, status, concluida_em e
-      vínculos externos; atualiza texto, prazo e posição.
-    - Tarefa nova: entra como pendente.
-    - Tarefa que sumiu: removida só se pendente e sem vínculo externo; senão
-      fica, depois das tarefas da reanálise.
+    Cada tarefa da análise é casada (1 para 1, pelo melhor par) com a tarefa
+    já gravada mais parecida da mesma ata: descrição similar e mesmo
+    responsável (veja similaridade.py).
+    - Com par: mantém o registro existente inteiro (id, status,
+      concluida_em, vínculos externos e a descrição original, para o cartão
+      do Trello não mudar de texto sozinho) e só completa responsável, prazo
+      e prazo_data que estavam vazios. Atualiza a posição.
+    - Sem par: entra como tarefa nova, pendente.
+    - Tarefa gravada que ficou sem par: removida só se pendente e sem
+      vínculo externo; senão fica, depois das tarefas da reanálise.
     """
     externas = colunas_externas(conexao)
     atuais = conexao.execute(
         "SELECT * FROM tarefas WHERE ata_id = ? ORDER BY posicao", (ata_id,)
     ).fetchall()
-    livres: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for linha in atuais:
-        livres.setdefault(chave_tarefa(linha["descricao"], linha["responsavel"]), []).append(linha)
+    itens = [_campos_da_tarefa(i) for i in novas if isinstance(i, dict)]
+    pares = {
+        par.nova: atuais[par.existente]
+        for par in parear(
+            [(c[0], c[1]) for c in itens],
+            [(linha["descricao"], linha["responsavel"]) for linha in atuais],
+        )
+    }
     # Tira as posições do caminho para reordenar sem violar UNIQUE(ata_id, posicao).
     conexao.execute("UPDATE tarefas SET posicao = -id WHERE ata_id = ?", (ata_id,))
 
     mantidas = inseridas = 0
-    posicao = 0
-    for item in (i for i in novas if isinstance(i, dict)):
-        campos = _campos_da_tarefa(item)
-        iguais = livres.get(chave_tarefa(campos[0], campos[1]))
-        if iguais:
-            linha = iguais.pop(0)
-            mudou = campos != (
-                linha["descricao"], linha["responsavel"], linha["prazo"], linha["prazo_data"]
-            )
-            conexao.execute(
-                """
-                UPDATE tarefas SET posicao = ?, descricao = ?, responsavel = ?,
-                    prazo = ?, prazo_data = ?, atualizada_em = ?
-                WHERE id = ?
-                """,
-                (posicao, *campos, agora if mudou else linha["atualizada_em"], linha["id"]),
-            )
-            mantidas += 1
-        else:
+    com_prazo_novo = []
+    for posicao, campos in enumerate(itens):
+        linha = pares.get(posicao)
+        if linha is None:
             conexao.execute(_SQL_INSERIR_TAREFA, (ata_id, posicao, *campos, agora, agora))
             inseridas += 1
-        posicao += 1
+            continue
+        mudancas = completar_tarefa(linha, *campos[1:])
+        if "prazo_data" in mudancas:
+            com_prazo_novo.append(linha["id"])
+        if mudancas:
+            mudancas["atualizada_em"] = agora
+        mudancas["posicao"] = posicao
+        atribuicoes = ", ".join(f"{coluna} = ?" for coluna in mudancas)
+        conexao.execute(
+            f"UPDATE tarefas SET {atribuicoes} WHERE id = ?", (*mudancas.values(), linha["id"])
+        )
+        mantidas += 1
 
+    posicao = len(itens)
+    casadas = {linha["id"] for linha in pares.values()}
     removidas = preservadas = 0
-    for linha in (linha for sobra in livres.values() for linha in sobra):
+    for linha in (linha for linha in atuais if linha["id"] not in casadas):
         if linha["status"] == StatusTarefa.PENDENTE and not tem_vinculo_externo(linha, externas):
             conexao.execute("DELETE FROM tarefas WHERE id = ?", (linha["id"],))
             removidas += 1
@@ -377,7 +407,9 @@ def _sincronizar_tarefas(
             )
             posicao += 1
             preservadas += 1
-    return ResultadoSincronizacao(mantidas, inseridas, removidas, preservadas)
+    return ResultadoSincronizacao(
+        mantidas, inseridas, removidas, preservadas, tuple(com_prazo_novo)
+    )
 
 
 def _migrar_tarefas(conexao: sqlite3.Connection) -> int:
@@ -487,7 +519,12 @@ def inicializar_banco() -> int:
         return preparar_banco(conexao)
 
 
-def salvar_ata(ata: Ata, nome_arquivo_origem: str, transcricao: str | None = None) -> int:
+def salvar_ata(
+    ata: Ata,
+    nome_arquivo_origem: str,
+    transcricao: str | None = None,
+    ao_preencher_prazo: Callable[[list[int]], object] | None = None,
+) -> int:
     """Grava a ata e suas tarefas; devolve o id da ata.
 
     Com `transcricao`, a ata é identificada pelo hash dela: se a mesma
@@ -496,7 +533,9 @@ def salvar_ata(ata: Ata, nome_arquivo_origem: str, transcricao: str | None = Non
     status nem vínculos externos. Sem transcrição, toda ata é nova.
 
     Ata e tarefas são gravadas na mesma transação: se uma parte falhar,
-    nada é gravado.
+    nada é gravado. Depois do commit, se tarefas já existentes ganharam
+    prazo_data, `ao_preencher_prazo` recebe os ids delas (ex.: para
+    atualizar o vencimento no Trello); o banco não depende dessa chamada.
     """
     inicializar_banco()
     dados = ata.model_dump()
@@ -528,7 +567,8 @@ def salvar_ata(ata: Ata, nome_arquivo_origem: str, transcricao: str | None = Non
                 """,
                 (*valores, ata_id),
             )
-            _sincronizar_tarefas(conexao, ata_id, dados["tarefas"], agora)
+            sincronizacao = _sincronizar_tarefas(conexao, ata_id, dados["tarefas"], agora)
+            preenchidas = list(sincronizacao.prazo_data_preenchido)
         else:
             cursor = conexao.execute(
                 """
@@ -542,6 +582,9 @@ def salvar_ata(ata: Ata, nome_arquivo_origem: str, transcricao: str | None = Non
             )
             ata_id = cursor.lastrowid
             _inserir_tarefas(conexao, ata_id, dados["tarefas"], agora)
+            preenchidas = []
+    if preenchidas and ao_preencher_prazo is not None:
+        ao_preencher_prazo(preenchidas)
     return ata_id
 
 

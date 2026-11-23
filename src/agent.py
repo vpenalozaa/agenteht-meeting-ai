@@ -49,6 +49,7 @@ from datas import descrever_data, formatar_br
 from models import Ata
 from prompt import SYSTEM_PROMPT
 from database import salvar_ata
+from integracao_trello import avisar_vencimentos
 from tools import buscar_reuniao_anterior
 
 # Modelo padrão; pode ser sobrescrito no .env com GEMINI_MODEL.
@@ -346,7 +347,14 @@ def analisar_reuniao(
     # A ata já foi gerada; falha ao gravar o histórico não deve descartá-la.
     try:
         # A transcrição identifica a reunião: reanalisá-la atualiza a mesma ata.
-        salvar_ata(ata, arquivo_origem, transcricao=contexto.transcricao)
+        # Tarefas com cartão que ganharem prazo_data têm o vencimento levado
+        # ao Trello depois do commit; falha lá só gera aviso.
+        salvar_ata(
+            ata,
+            arquivo_origem,
+            transcricao=contexto.transcricao,
+            ao_preencher_prazo=avisar_vencimentos,
+        )
     except OSError as erro:
         print(f"⚠️  Não foi possível salvar a ata no histórico: {erro}", file=sys.stderr)
 

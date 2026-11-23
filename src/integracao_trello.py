@@ -14,6 +14,8 @@ chave e o token (as mensagens vêm prontas de trello.py).
 """
 
 import logging
+import sqlite3
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -168,3 +170,51 @@ def sincronizar_status(tarefa: TarefaRegistrada) -> ResultadoSincronizacao | Non
         mensagem = f"Tarefa #{tarefa.id}: o status mudou aqui, mas o cartão não foi atualizado: {erro}"
         registrar_erro(mensagem)
         return ResultadoSincronizacao(False, mensagem)
+
+
+# ── Vencimento ────────────────────────────────────────────────────────────
+
+
+def atualizar_vencimentos(tarefa_ids) -> list[ResultadoSincronizacao]:
+    """Leva o `prazo_data` das tarefas para a data de entrega dos cartões.
+
+    Chamada depois que a reanálise ou a deduplicação preencheu o prazo de
+    tarefas já existentes (o banco já está gravado). Tarefas sem cartão ou
+    sem prazo_data são ignoradas. Nunca levanta erro do Trello: cada falha
+    vira `feito=False`, registrada no log, e as outras tarefas seguem.
+    """
+    resultados = []
+    config = None
+    for tarefa_id in tarefa_ids:
+        try:
+            tarefa = database.buscar_tarefa(tarefa_id)
+        except (database.TarefaError, sqlite3.Error):
+            continue
+        if not tarefa.trello_card_id or not tarefa.prazo_data:
+            continue
+        try:
+            config = config or trello.carregar_config()
+            trello.atualizar_vencimento(tarefa.trello_card_id, tarefa.prazo_data, config=config)
+        except trello.TrelloError as erro:
+            mensagem = (
+                f"Tarefa #{tarefa.id}: o prazo foi gravado aqui, mas o vencimento do "
+                f"cartão não foi atualizado: {erro}"
+            )
+            registrar_erro(mensagem)
+            resultados.append(ResultadoSincronizacao(False, mensagem))
+            continue
+        resultados.append(
+            ResultadoSincronizacao(
+                True, f"Tarefa #{tarefa.id}: vencimento do cartão em {tarefa.prazo_data}"
+            )
+        )
+    return resultados
+
+
+def avisar_vencimentos(tarefa_ids) -> None:
+    """`atualizar_vencimentos` com os resultados no terminal (para a CLI e o agente)."""
+    for resultado in atualizar_vencimentos(tarefa_ids):
+        if resultado.feito:
+            print(f"🔄  Trello: {resultado.mensagem}.")
+        else:
+            print(f"⚠️  {resultado.mensagem}", file=sys.stderr)
