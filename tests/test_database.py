@@ -33,6 +33,8 @@ def test_inicializar_banco_cria_arquivo_e_tabela():
     assert colunas == {
         "id", "arquivo_origem", "data_registro", "data_reuniao", "data_reuniao_iso",
         "hash_transcricao", "tipo_reuniao", "resumo", "decisoes", "tarefas", "riscos", "perguntas_abertas",
+        # Etapa 5a: revisão humana.
+        "status_revisao", "revisada_em", "revisada_por", "motivo_rejeicao",
     }
 
 

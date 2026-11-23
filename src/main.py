@@ -32,9 +32,20 @@ Follow-up das tarefas vencidas (e-mail via n8n):
     python src/main.py followup                       # modo teste (FOLLOWUP_EMAIL_TESTE)
     python src/main.py followup --producao            # cobra os responsáveis
     python src/main.py followup --simular --hoje 2026-10-01
+
+Revisão humana (com AGENTEHT_REVISAO=1, o padrão, a ata nasce rascunho):
+    python src/main.py atas listar --status rascunho
+    python src/main.py atas ver 12
+    python src/main.py atas aprovar 12                # e-mail, Trello: só agora
+    python src/main.py atas rejeitar 12 --motivo "responsáveis trocados"
+
+Auditoria (log append-only com cadeia de hashes):
+    python src/main.py auditoria listar --evento ata_aprovada --limite 50
+    python src/main.py auditoria verificar
 """
 
 import argparse
+import json
 import os
 import sqlite3
 import sys
@@ -45,15 +56,27 @@ import requests
 from dotenv import load_dotenv
 
 from agent import AgenteError, analisar_reuniao
+import auditoria
+import revisao
 import trello
 from database import (
+    REVISAO_APROVADA,
+    REVISAO_RASCUNHO,
+    REVISAO_REJEITADA,
+    STATUS_REVISAO,
+    AtaRegistrada,
+    RevisaoError,
     TarefaError,
     TarefaRegistrada,
     ata_existe,
     atualizar_status,
+    buscar_ata,
     buscar_tarefa,
     id_da_ata_da_transcricao,
+    listar_atas,
     listar_tarefas,
+    situacao_da_transcricao,
+    tarefas_com_cartao_e_prazo,
 )
 from datas import data_iso, formatar_br, interpretar_data
 from deduplicacao import RelatorioDeduplicacao, deduplicar
@@ -161,6 +184,8 @@ COMANDO_TAREFAS = "tarefas"
 COMANDO_DEDUPLICAR = "deduplicar"
 COMANDO_TRELLO = "trello"
 COMANDO_FOLLOWUP = "followup"
+COMANDO_ATAS = "atas"
+COMANDO_AUDITORIA = "auditoria"
 
 # Liga o envio ao Trello depois de gerar cada ata (o mesmo que --trello).
 VAR_ENVIO_AUTOMATICO = "TRELLO_ENVIO_AUTOMATICO"
@@ -212,7 +237,9 @@ def _criar_parser() -> argparse.ArgumentParser:
             f"python src/main.py {COMANDO_TAREFAS} --help. "
             f"Para limpar atas repetidas: python src/main.py {COMANDO_DEDUPLICAR} --help. "
             f"Para o Trello: python src/main.py {COMANDO_TRELLO} --help. "
-            f"Para cobrar tarefas vencidas: python src/main.py {COMANDO_FOLLOWUP} --help"
+            f"Para cobrar tarefas vencidas: python src/main.py {COMANDO_FOLLOWUP} --help. "
+            f"Para revisar atas: python src/main.py {COMANDO_ATAS} --help. "
+            f"Para a auditoria: python src/main.py {COMANDO_AUDITORIA} --help"
         ),
     )
     # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
@@ -270,14 +297,20 @@ def enviar_ata_ao_trello(transcricao: str) -> bool:
     Nunca interrompe o programa: a ata já está salva, só os cartões ficam
     para depois (`python src/main.py trello enviar`).
     """
-    depois = f"Rode depois: python src/main.py {COMANDO_TRELLO} enviar"
     ata_id = id_da_ata_da_transcricao(transcricao)
     if ata_id is None:
         print(
-            f"⚠️  Não achei a ata no histórico para enviar ao Trello. {depois}",
+            "⚠️  Não achei a ata no histórico para enviar ao Trello. "
+            f"Rode depois: python src/main.py {COMANDO_TRELLO} enviar",
             file=sys.stderr,
         )
         return False
+    return enviar_tarefas_da_ata_ao_trello(ata_id)
+
+
+def enviar_tarefas_da_ata_ao_trello(ata_id: int) -> bool:
+    """Cria os cartões que faltam para as tarefas da ata; diz se deu tudo certo."""
+    depois = f"Rode depois: python src/main.py {COMANDO_TRELLO} enviar"
     try:
         relatorio = enviar_tarefas(ata_id=ata_id)
     except (trello.TrelloError, TarefaError, sqlite3.Error, OSError) as erro:
@@ -304,11 +337,12 @@ def _motivo_da_falha(erro: requests.RequestException, url: str) -> str:
     return str(erro)
 
 
-def notificar_n8n(nome_arquivo: str) -> bool:
+def notificar_n8n(nome_arquivo: str, ata_id: int | None = None) -> bool:
     """Avisa o n8n de que há uma ata nova em HTML; diz se o aviso chegou.
 
     Uma falha aqui nunca interrompe o programa: a ata já está salva, só o
-    e-mail automático deixa de ser disparado.
+    e-mail automático deixa de ser disparado. O resultado vai para a
+    auditoria (só o nome do arquivo e o motivo da falha).
     """
     url = _url_do_webhook()
     try:
@@ -317,13 +351,21 @@ def notificar_n8n(nome_arquivo: str) -> bool:
         )
         resposta.raise_for_status()
     except requests.RequestException as erro:
+        motivo = _motivo_da_falha(erro, url)
         print(
-            f"⚠️  Não foi possível notificar o n8n: {_motivo_da_falha(erro, url)}. "
+            f"⚠️  Não foi possível notificar o n8n: {motivo}. "
             "A ata foi salva normalmente, mas o e-mail automático não foi disparado.",
             file=sys.stderr,
         )
+        auditoria.registrar(
+            auditoria.EMAIL_ATA_FALHOU, "ata", ata_id,
+            {"arquivo": nome_arquivo, "via": "n8n", "erro": motivo},
+        )
         return False
     print("📨  n8n notificado para o envio da ata por e-mail.")
+    auditoria.registrar(
+        auditoria.EMAIL_ATA_ENVIADO, "ata", ata_id, {"arquivo": nome_arquivo, "via": "n8n"}
+    )
     return True
 
 
@@ -347,6 +389,10 @@ def main() -> int:
         return comando_trello(sys.argv[2:])
     if _eh_comando(sys.argv[1:], COMANDO_FOLLOWUP):
         return comando_followup(sys.argv[2:])
+    if _eh_comando(sys.argv[1:], COMANDO_ATAS):
+        return comando_atas(sys.argv[2:])
+    if _eh_comando(sys.argv[1:], COMANDO_AUDITORIA):
+        return comando_auditoria(sys.argv[2:])
 
     args = _criar_parser().parse_args()
 
@@ -390,6 +436,17 @@ def main() -> int:
 
     imprimir_ata(ata)
 
+    # A revisão decide se a ata já tem efeito (e-mail, Trello) ou é rascunho.
+    situacao = situacao_da_transcricao(transcricao)
+    if situacao is None:
+        # A ata não foi gravada no histórico (o agente já avisou o motivo).
+        ata_id = None
+        status = REVISAO_RASCUNHO if revisao.revisao_ligada() else REVISAO_APROVADA
+    else:
+        ata_id, status = situacao
+    if status != REVISAO_APROVADA:
+        return _ata_sem_efeito(ata, caminho.name, ata_id, status, args)
+
     if args.html:
         try:
             arquivo_html = salvar_html(ata, caminho.name)
@@ -397,11 +454,52 @@ def main() -> int:
             print(f"\n❌  Não foi possível salvar o HTML da ata: {erro}", file=sys.stderr)
             return 1
         print(f"📄  HTML salvo em {arquivo_html}")
-        notificar_n8n(arquivo_html.name)
+        notificar_n8n(arquivo_html.name, ata_id)
 
     if _envio_automatico_ligado(args.trello):
         enviar_ata_ao_trello(transcricao)
 
+    return 0
+
+
+def _ata_sem_efeito(
+    ata: Ata, nome_origem: str, ata_id: int | None, status: str, args: argparse.Namespace
+) -> int:
+    """Ata em rascunho (ou rejeitada): nada sai do banco até a aprovação."""
+    if status == REVISAO_REJEITADA:
+        print(
+            f"🚫  A ata #{ata_id} está rejeitada e o conteúdo não mudou: nada foi "
+            "enviado (e-mail, Trello). Veja: "
+            f"python src/main.py {COMANDO_ATAS} ver {ata_id}"
+        )
+        return 0
+    print()
+    if ata_id is None:
+        print(
+            "📝  A ata não foi gravada no histórico e a revisão humana está ligada: "
+            "nada foi enviado (e-mail, Trello).",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"📝  Ata #{ata_id} salva como RASCUNHO, aguardando revisão. Nada foi "
+            "enviado: e-mail, Trello e cobrança só depois da aprovação."
+        )
+        print(f"    Ver:      python src/main.py {COMANDO_ATAS} ver {ata_id}")
+        print(f"    Aprovar:  python src/main.py {COMANDO_ATAS} aprovar {ata_id}")
+        print(
+            f"    Rejeitar: python src/main.py {COMANDO_ATAS} rejeitar {ata_id} "
+            '--motivo "..."'
+        )
+    if args.html:
+        try:
+            arquivo_html = salvar_html(ata, nome_origem, rascunho=True)
+        except OSError as erro:
+            print(f"\n❌  Não foi possível salvar o HTML da ata: {erro}", file=sys.stderr)
+            return 1
+        print(f"📄  HTML do rascunho salvo em {arquivo_html} (não foi enviado ao n8n)")
+    if _envio_automatico_ligado(args.trello):
+        print("ℹ️  Trello: os cartões serão criados quando a ata for aprovada.")
     return 0
 
 
@@ -511,6 +609,13 @@ def imprimir_tarefa(tarefa: TarefaRegistrada, hoje: date) -> None:
     )
     reuniao = f" (reunião de {tarefa.data_reuniao})" if tarefa.data_reuniao else ""
     print(f"    📁 {tarefa.arquivo_origem}{reuniao}")
+    if tarefa.status_revisao == REVISAO_RASCUNHO:
+        print(
+            f"    📝 ata #{tarefa.ata_id} em rascunho: fora do Trello e da cobrança "
+            "até ser aprovada"
+        )
+    elif tarefa.status_revisao == REVISAO_REJEITADA:
+        print(f"    🚫 ata #{tarefa.ata_id} rejeitada")
     if tarefa.concluida_em:
         print(f"    🏁 concluída em {_momento_br(tarefa.concluida_em)}")
     if tarefa.trello_url:
@@ -535,6 +640,11 @@ def _mudar_status(args: argparse.Namespace) -> int:
     anterior = buscar_tarefa(args.id).status
     tarefa = atualizar_status(args.id, args.novo_status)
     print(f"✔️  Tarefa #{tarefa.id}: {anterior} → {tarefa.status}")
+    auditoria.registrar(
+        auditoria.TAREFA_STATUS_ALTERADO, "tarefa", tarefa.id,
+        {"de": str(anterior), "para": str(tarefa.status), "origem": "cli",
+         "ata_id": tarefa.ata_id},
+    )
     imprimir_tarefa(tarefa, _hoje())
     # O status local já foi gravado; o Trello só acompanha, e falha ali é aviso.
     sincronizacao = sincronizar_status(tarefa)
@@ -760,6 +870,15 @@ def _trello_enviar(args: argparse.Namespace) -> int:
     if args.ata is not None and not ata_existe(args.ata):
         print(f"❌  Ata {args.ata} não encontrada.", file=sys.stderr)
         return 2
+    if args.ata is not None:
+        status = buscar_ata(args.ata).status_revisao
+        if status != REVISAO_APROVADA:
+            print(
+                f"❌  A ata #{args.ata} está {status}: só tarefas de atas aprovadas vão "
+                f"para o Trello (python src/main.py {COMANDO_ATAS} aprovar {args.ata}).",
+                file=sys.stderr,
+            )
+            return 2
     relatorio = enviar_tarefas(ata_id=args.ata, simular=args.simular)
     imprimir_relatorio_envio(relatorio)
     return 1 if relatorio.erros else 0
@@ -921,6 +1040,329 @@ def comando_followup(argumentos: list[str]) -> int:
         return 1
     imprimir_relatorio_followup(relatorio)
     return 1 if relatorio.erro else 0
+
+
+
+# ── Revisão humana das atas ───────────────────────────────────────────────
+
+_ROTULO_REVISAO = {
+    REVISAO_RASCUNHO: "📝",
+    REVISAO_APROVADA: "✅",
+    REVISAO_REJEITADA: "🚫",
+}
+
+
+def _status_revisao_argumento(texto: str) -> str:
+    valor = texto.strip().casefold()
+    if valor not in STATUS_REVISAO:
+        raise argparse.ArgumentTypeError(
+            f"status inválido: '{texto}' (use {', '.join(STATUS_REVISAO)})"
+        )
+    return valor
+
+
+def _motivo_argumento(texto: str) -> str:
+    if not texto.strip():
+        raise argparse.ArgumentTypeError("o motivo não pode ficar vazio")
+    return texto.strip()
+
+
+def _subcomando(comandos, pai: str, nome: str, ajuda: str, descricao: str):
+    sub = comandos.add_parser(
+        nome,
+        # prog explícito: o padrão herda o "Uso: " do pai e sai "Uso: Uso: ...".
+        prog=f"python src/main.py {pai} {nome}",
+        help=ajuda,
+        description=descricao,
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    sub._positionals.title = "Argumentos"
+    sub._optionals.title = "Opções"
+    return sub
+
+
+def _ajuda(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+
+
+def _criar_parser_atas() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog=f"python src/main.py {COMANDO_ATAS}",
+        description=(
+            "Revisão humana das atas geradas pela IA. Com AGENTEHT_REVISAO=1 (padrão), "
+            "a ata nasce rascunho e só dispara e-mail, Trello e cobrança depois de aprovada."
+        ),
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    parser._positionals.title = "Comandos"
+    parser._optionals.title = "Opções"
+    _ajuda(parser)
+    comandos = parser.add_subparsers(dest="comando", required=True, metavar="comando")
+
+    listar = _subcomando(
+        comandos, COMANDO_ATAS, "listar", "lista as atas e a situação da revisão",
+        "Lista as atas do histórico, das mais recentes às mais antigas.",
+    )
+    listar.add_argument(
+        "--status", type=_status_revisao_argumento, metavar="STATUS",
+        help=f"só as atas com este status ({', '.join(STATUS_REVISAO)})",
+    )
+    _ajuda(listar)
+
+    ver = _subcomando(
+        comandos, COMANDO_ATAS, "ver", "mostra uma ata como no terminal",
+        "Mostra a ata e a situação da revisão.",
+    )
+    ver.add_argument("id", type=_id_ata, help="número da ata, como na listagem")
+    _ajuda(ver)
+
+    aprovar = _subcomando(
+        comandos, COMANDO_ATAS, "aprovar", "aprova um rascunho e executa as ações automáticas",
+        (
+            "Aprova o rascunho. Depois, gera o HTML sem o aviso de rascunho, avisa o n8n "
+            f"(e-mail) e, com --trello ou {VAR_ENVIO_AUTOMATICO}=1, cria os cartões."
+        ),
+    )
+    aprovar.add_argument("id", type=_id_ata, help="número da ata, como na listagem")
+    aprovar.add_argument(
+        "--por", metavar="NOME", help="quem aprovou (padrão: o usuário do sistema)"
+    )
+    aprovar.add_argument(
+        "--trello", action="store_true",
+        help=f"cria os cartões no Trello (também ligado por {VAR_ENVIO_AUTOMATICO}=1)",
+    )
+    _ajuda(aprovar)
+
+    rejeitar = _subcomando(
+        comandos, COMANDO_ATAS, "rejeitar", "rejeita a ata e cancela as tarefas dela",
+        (
+            "Rejeita a ata: as tarefas pendentes e em andamento viram canceladas (os "
+            "cartões do Trello são arquivados) e a ata não entra na memória do agente."
+        ),
+    )
+    rejeitar.add_argument("id", type=_id_ata, help="número da ata, como na listagem")
+    rejeitar.add_argument(
+        "--motivo", type=_motivo_argumento, required=True, metavar="TEXTO",
+        help="por que a ata foi rejeitada (obrigatório)",
+    )
+    rejeitar.add_argument(
+        "--por", metavar="NOME", help="quem rejeitou (padrão: o usuário do sistema)"
+    )
+    _ajuda(rejeitar)
+    return parser
+
+
+def _linha_revisao(registro: AtaRegistrada) -> str | None:
+    if registro.status_revisao == REVISAO_RASCUNHO or not registro.revisada_por:
+        return None
+    verbo = "rejeitada" if registro.status_revisao == REVISAO_REJEITADA else "aprovada"
+    quando = f" em {_momento_br(registro.revisada_em)}" if registro.revisada_em else ""
+    return f"{verbo} por {registro.revisada_por}{quando}"
+
+
+def _imprimir_resumo_ata(registro: AtaRegistrada) -> None:
+    ata = registro.ata
+    status = registro.status_revisao
+    print(
+        f"#{registro.id}  {_ROTULO_REVISAO.get(status, '•')} [{status}]  "
+        f"{ata.tipo_reuniao} — {_ou_vazio(ata.data_reuniao, 'sem data')}"
+    )
+    print(
+        f"    📁 {registro.arquivo_origem}    ✅ {registro.total_tarefas} tarefa(s)    "
+        f"registrada em {_momento_br(registro.data_registro)}"
+    )
+    if linha := _linha_revisao(registro):
+        print(f"    👤 {linha}")
+    if registro.motivo_rejeicao:
+        print(f"    💬 motivo: {registro.motivo_rejeicao}")
+
+
+def _atas_listar(args: argparse.Namespace) -> int:
+    atas = listar_atas(status=args.status)
+    filtro = f" — {args.status}" if args.status else ""
+    _titulo(f"📋  ATAS ({len(atas)}){filtro}")
+    if not atas:
+        print("Nenhuma ata encontrada.")
+    for registro in atas:
+        _imprimir_resumo_ata(registro)
+    pendentes = sum(1 for r in atas if r.status_revisao == REVISAO_RASCUNHO)
+    if pendentes and args.status != REVISAO_RASCUNHO:
+        print()
+        print(f"{pendentes} rascunho(s) aguardando revisão.")
+    print()
+    return 0
+
+
+def _atas_ver(args: argparse.Namespace) -> int:
+    registro = buscar_ata(args.id)
+    imprimir_ata(registro.ata)
+    _titulo(f"🔎  REVISÃO — ata #{registro.id}")
+    _imprimir_resumo_ata(registro)
+    if registro.status_revisao == REVISAO_RASCUNHO:
+        print()
+        print("📝  RASCUNHO — aguardando revisão. Nada foi enviado ainda.")
+        print(f"    Aprovar:  python src/main.py {COMANDO_ATAS} aprovar {registro.id}")
+        print(
+            f"    Rejeitar: python src/main.py {COMANDO_ATAS} rejeitar {registro.id} "
+            '--motivo "..."'
+        )
+    print()
+    return 0
+
+
+def executar_acoes_da_aprovacao(registro: AtaRegistrada, trello_flag: bool = False) -> int:
+    """O que a ata aprovada dispara: HTML sem o aviso + n8n, Trello e vencimentos.
+
+    Cada ação falha sozinha (aviso), sem desfazer a aprovação. Devolve 1 se o
+    HTML não pôde ser salvo, 0 nos demais casos (como na geração da ata).
+    """
+    codigo = 0
+    try:
+        arquivo_html = salvar_html(registro.ata, registro.arquivo_origem)
+    except OSError as erro:
+        print(f"❌  Não foi possível salvar o HTML da ata: {erro}", file=sys.stderr)
+        codigo = 1
+    else:
+        print(f"📄  HTML salvo em {arquivo_html}")
+        notificar_n8n(arquivo_html.name, registro.id)
+    if _envio_automatico_ligado(trello_flag):
+        enviar_tarefas_da_ata_ao_trello(registro.id)
+    # Prazos preenchidos enquanto a ata era rascunho ficaram fora do Trello.
+    if com_cartao := tarefas_com_cartao_e_prazo(registro.id):
+        avisar_vencimentos(com_cartao)
+    return codigo
+
+
+def _atas_aprovar(args: argparse.Namespace) -> int:
+    registro = revisao.aprovar(args.id, args.por)
+    print(f"✅  Ata #{registro.id} aprovada por {registro.revisada_por}.")
+    return executar_acoes_da_aprovacao(registro, args.trello)
+
+
+def _atas_rejeitar(args: argparse.Namespace) -> int:
+    resultado = revisao.rejeitar(args.id, args.motivo, args.por)
+    print(f"🚫  Ata #{resultado.ata.id} rejeitada por {resultado.ata.revisada_por}.")
+    print(f"    Motivo: {resultado.ata.motivo_rejeicao}")
+    print(f"    Tarefas canceladas: {len(resultado.canceladas)}")
+    if resultado.cartoes_arquivados:
+        print(f"    Cartões arquivados no Trello: {resultado.cartoes_arquivados}")
+    for aviso in resultado.avisos:
+        print(f"⚠️  {aviso}", file=sys.stderr)
+    return 0
+
+
+def comando_atas(argumentos: list[str]) -> int:
+    """`python src/main.py atas listar|ver|aprovar|rejeitar ...`."""
+    args = _criar_parser_atas().parse_args(argumentos)
+    executar = {
+        "listar": _atas_listar,
+        "ver": _atas_ver,
+        "aprovar": _atas_aprovar,
+        "rejeitar": _atas_rejeitar,
+    }[args.comando]
+    try:
+        return executar(args)
+    except (RevisaoError, TarefaError) as erro:
+        print(f"❌  {erro}", file=sys.stderr)
+        return 2
+    except (sqlite3.Error, OSError) as erro:
+        print(f"❌  Erro no banco: {erro}", file=sys.stderr)
+        return 1
+
+
+# ── Auditoria ─────────────────────────────────────────────────────────────
+
+
+def _limite(texto: str) -> int:
+    if not texto.isdigit() or int(texto) == 0:
+        raise argparse.ArgumentTypeError(f"limite inválido: '{texto}' (use um número positivo)")
+    return int(texto)
+
+
+def _criar_parser_auditoria() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog=f"python src/main.py {COMANDO_AUDITORIA}",
+        description=(
+            "Consulta e verifica o log de auditoria (somente inclusão, com cadeia de "
+            "hashes SHA-256). Ele nunca guarda conteúdo da ata, e-mails completos ou chaves."
+        ),
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    parser._positionals.title = "Comandos"
+    parser._optionals.title = "Opções"
+    _ajuda(parser)
+    comandos = parser.add_subparsers(dest="comando", required=True, metavar="comando")
+
+    listar = _subcomando(
+        comandos, COMANDO_AUDITORIA, "listar", "lista os eventos mais recentes",
+        "Lista os eventos da auditoria, dos mais recentes aos mais antigos.",
+    )
+    listar.add_argument("--evento", metavar="NOME", help="só eventos com este nome (ex: ata_aprovada)")
+    listar.add_argument(
+        "--limite", type=_limite, default=20, metavar="N", help="quantos eventos mostrar (padrão 20)"
+    )
+    _ajuda(listar)
+
+    verificar = _subcomando(
+        comandos, COMANDO_AUDITORIA, "verificar", "confere se a cadeia de hashes está íntegra",
+        "Recalcula a cadeia de hashes e aponta o primeiro registro adulterado, se houver.",
+    )
+    _ajuda(verificar)
+    return parser
+
+
+def _auditoria_listar(args: argparse.Namespace) -> int:
+    registros = auditoria.listar(evento=args.evento, limite=args.limite)
+    filtro = f" — {args.evento}" if args.evento else ""
+    _titulo(f"🧾  AUDITORIA ({len(registros)} mais recentes){filtro}")
+    if not registros:
+        print("Nenhum evento registrado.")
+    for registro in registros:
+        alvo = ""
+        if registro.entidade:
+            alvo = f"  {registro.entidade}"
+            if registro.entidade_id is not None:
+                alvo += f" #{registro.entidade_id}"
+        print(f"#{registro.id}  {registro.criado_em}  {registro.evento}{alvo}")
+        if registro.detalhes:
+            print(f"    {json.dumps(registro.detalhes, ensure_ascii=False, sort_keys=True)}")
+    print()
+    return 0
+
+
+def _auditoria_verificar(args: argparse.Namespace) -> int:
+    resultado = auditoria.verificar()
+    _titulo("🧾  AUDITORIA — verificação da cadeia")
+    if resultado.integra:
+        if resultado.total == 0:
+            print("✅  Nenhum registro ainda: nada a verificar.")
+        else:
+            print(f"✅  Cadeia íntegra: {resultado.total} registro(s) conferido(s).")
+            print(f"    Último hash: {resultado.ultimo_hash}")
+            print("    Anote o último hash para comparar depois: ele muda a cada evento novo.")
+        print()
+        return 0
+    print(
+        f"❌  Cadeia adulterada a partir do registro #{resultado.primeira_invalida}: "
+        f"{resultado.motivo}.",
+        file=sys.stderr,
+    )
+    print()
+    return 1
+
+
+def comando_auditoria(argumentos: list[str]) -> int:
+    """`python src/main.py auditoria listar|verificar ...`."""
+    args = _criar_parser_auditoria().parse_args(argumentos)
+    executar = _auditoria_listar if args.comando == "listar" else _auditoria_verificar
+    try:
+        return executar(args)
+    except (sqlite3.Error, OSError) as erro:
+        print(f"❌  Erro no banco: {erro}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

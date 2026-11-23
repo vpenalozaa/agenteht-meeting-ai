@@ -11,6 +11,10 @@
 
 Erros vão para o log `agenteht.trello` e para data/trello.log, sempre sem a
 chave e o token (as mensagens vêm prontas de trello.py).
+
+Auditoria: cartão criado, movido, arquivado, vencimento atualizado e falhas
+viram eventos em auditoria.py (só ids da tarefa, da ata e do cartão; nunca
+a descrição nem a URL do cartão, que leva o texto da tarefa).
 """
 
 import logging
@@ -19,12 +23,20 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 
+import auditoria
 import database
 import trello
 from database import TarefaRegistrada, chave_tarefa
 from models import StatusTarefa
 
 log = logging.getLogger("agenteht.trello")
+
+
+def _auditar_falha(tarefa_id: int, operacao: str, erro: Exception, card_id: str | None = None) -> None:
+    auditoria.registrar(
+        auditoria.TRELLO_FALHOU, "tarefa", tarefa_id,
+        {"operacao": operacao, "card_id": card_id, "erro": f"{type(erro).__name__}: {erro}"},
+    )
 
 
 def registrar_erro(mensagem: str) -> None:
@@ -118,12 +130,18 @@ def enviar_tarefas(ata_id: int | None = None, simular: bool = False) -> Relatori
             mensagem = f"Tarefa #{atual.id}: {erro}"
             relatorio.erros.append(mensagem)
             registrar_erro(mensagem)
+            _auditar_falha(atual.id, "criar", erro)
             if erro.interromper:
                 relatorio.interrompido = True
                 break
             continue
         if database.registrar_cartao(atual.id, cartao.id, cartao.url):
             relatorio.criados.append(ItemEnvio(atual, _lista_de_destino(atual.status), cartao.url))
+            auditoria.registrar(
+                auditoria.TRELLO_CARTAO_CRIADO, "tarefa", atual.id,
+                {"ata_id": atual.ata_id, "card_id": cartao.id,
+                 "lista": _lista_de_destino(atual.status)},
+            )
         else:
             # Outra execução gravou um cartão no meio do caminho: desfaz o nosso.
             relatorio.ja_tinham_cartao.append(atual)
@@ -132,6 +150,12 @@ def enviar_tarefas(ata_id: int | None = None, simular: bool = False) -> Relatori
             except trello.TrelloError as erro:
                 registrar_erro(
                     f"Tarefa #{atual.id}: cartão repetido {cartao.id} não foi arquivado: {erro}"
+                )
+                _auditar_falha(atual.id, "arquivar_repetido", erro, cartao.id)
+            else:
+                auditoria.registrar(
+                    auditoria.TRELLO_CARTAO_ARQUIVADO, "tarefa", atual.id,
+                    {"card_id": cartao.id, "motivo": "cartao_repetido"},
                 )
     return relatorio
 
@@ -154,21 +178,32 @@ def sincronizar_status(tarefa: TarefaRegistrada) -> ResultadoSincronizacao | Non
     if not tarefa.trello_card_id:
         return None
     status = StatusTarefa(tarefa.status)
+    card_id = tarefa.trello_card_id
+    operacao = "arquivar" if status is StatusTarefa.CANCELADA else "mover"
     try:
         config = trello.carregar_config()
         if status is StatusTarefa.CANCELADA:
-            trello.arquivar_cartao(tarefa.trello_card_id, config=config)
+            trello.arquivar_cartao(card_id, config=config)
+            auditoria.registrar(
+                auditoria.TRELLO_CARTAO_ARQUIVADO, "tarefa", tarefa.id,
+                {"card_id": card_id, "status": status.value},
+            )
             return ResultadoSincronizacao(True, "cartão arquivado no Trello")
         lista_id = config.lista_do_status(status)
         if not lista_id:
             raise trello.ConfiguracaoTrelloError(
                 f"Configure {trello.VAR_LISTA[status]} no .env para mover o cartão."
             )
-        trello.mover_cartao(tarefa.trello_card_id, lista_id, config=config)
+        trello.mover_cartao(card_id, lista_id, config=config)
+        auditoria.registrar(
+            auditoria.TRELLO_CARTAO_MOVIDO, "tarefa", tarefa.id,
+            {"card_id": card_id, "status": status.value, "lista": _lista_de_destino(status)},
+        )
         return ResultadoSincronizacao(True, f"cartão movido para \"{_lista_de_destino(status)}\"")
     except trello.TrelloError as erro:
         mensagem = f"Tarefa #{tarefa.id}: o status mudou aqui, mas o cartão não foi atualizado: {erro}"
         registrar_erro(mensagem)
+        _auditar_falha(tarefa.id, operacao, erro, card_id)
         return ResultadoSincronizacao(False, mensagem)
 
 
@@ -201,8 +236,13 @@ def atualizar_vencimentos(tarefa_ids) -> list[ResultadoSincronizacao]:
                 f"cartão não foi atualizado: {erro}"
             )
             registrar_erro(mensagem)
+            _auditar_falha(tarefa.id, "vencimento", erro, tarefa.trello_card_id)
             resultados.append(ResultadoSincronizacao(False, mensagem))
             continue
+        auditoria.registrar(
+            auditoria.TRELLO_VENCIMENTO_ATUALIZADO, "tarefa", tarefa.id,
+            {"card_id": tarefa.trello_card_id, "prazo_data": tarefa.prazo_data},
+        )
         resultados.append(
             ResultadoSincronizacao(
                 True, f"Tarefa #{tarefa.id}: vencimento do cartão em {tarefa.prazo_data}"

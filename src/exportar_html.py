@@ -4,6 +4,11 @@ O CSS vai embutido no próprio arquivo e a logo entra como base64: não há
 fonte, imagem nem script externo, então o HTML abre igual em qualquer máquina
 e pode ser anexado a um e-mail. Todo texto vindo da ata é escapado antes de
 entrar na página.
+
+Ata em rascunho (revisão humana ligada e ainda não aprovada): a página
+ganha a faixa "RASCUNHO — aguardando revisão" no topo, o título começa com
+[RASCUNHO] e o arquivo termina em `_rascunho.html`. Ao aprovar, o HTML é
+gerado de novo, sem a faixa.
 """
 
 import base64
@@ -19,6 +24,7 @@ OUTPUT_DIR = _RAIZ / "output"
 LOGO_PATH = _RAIZ / "assets" / "logo.png"
 
 MARCA = "NovaSec IA"
+AVISO_RASCUNHO = "RASCUNHO — aguardando revisão"
 
 SEM_DATA = "Data não identificada"
 SEM_DECISOES = "Nenhuma decisão registrada"
@@ -121,6 +127,17 @@ td.curto { white-space: nowrap; }
 .severidade.alta { background: #fbe4e4; color: #a12b2b; }
 .severidade.media { background: #fdf0d5; color: #8a5a00; }
 .severidade.baixa { background: #e1f3e6; color: #24693d; }
+.rascunho {
+  margin: 0;
+  padding: 12px 24px;
+  background: #fdf0d5;
+  border-bottom: 3px solid #d97706;
+  color: #8a5a00;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
 footer {
   padding: 14px 36px;
   background: #f6f9fc;
@@ -140,7 +157,7 @@ footer {
 @media print {
   body { padding: 0; background: #ffffff; }
   .ata { max-width: none; border: none; }
-  header, th, td, .severidade { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  header, th, td, .severidade, .rascunho { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   section { break-inside: avoid; }
 }
 """
@@ -222,8 +239,11 @@ def _perguntas(ata: Ata) -> str:
     return "<ul>\n" + "\n".join(itens) + "\n</ul>"
 
 
-def gerar_html(ata: Ata, nome_arquivo_origem: str) -> str:
-    """Devolve a ata como uma página HTML completa, com o CSS embutido."""
+def gerar_html(ata: Ata, nome_arquivo_origem: str, rascunho: bool = False) -> str:
+    """Devolve a ata como uma página HTML completa, com o CSS embutido.
+
+    Com `rascunho`, mostra a faixa AVISO_RASCUNHO no topo da página.
+    """
     tipo = escape(ata.tipo_reuniao)
     data = escape(ata.data_reuniao) if ata.data_reuniao else SEM_DATA
     origem = escape(nome_arquivo_origem)
@@ -242,11 +262,12 @@ def gerar_html(ata: Ata, nome_arquivo_origem: str) -> str:
             "<head>",
             '<meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
-            f"<title>Ata de Reunião — {tipo}</title>",
+            f"<title>{'[RASCUNHO] ' if rascunho else ''}Ata de Reunião — {tipo}</title>",
             f"<style>{_CSS}</style>",
             "</head>",
             "<body>",
             '<main class="ata">',
+            *([f'<p class="rascunho" role="alert">{AVISO_RASCUNHO}</p>'] if rascunho else []),
             "<header>",
             *([logo] if logo else []),
             "<div>",
@@ -266,14 +287,18 @@ def gerar_html(ata: Ata, nome_arquivo_origem: str) -> str:
     )
 
 
-def salvar_html(ata: Ata, nome_arquivo_origem: str, pasta: Path = OUTPUT_DIR) -> Path:
+def salvar_html(
+    ata: Ata, nome_arquivo_origem: str, pasta: Path = OUTPUT_DIR, rascunho: bool = False
+) -> Path:
     """Grava o HTML da ata em `pasta` e devolve o caminho do arquivo.
 
     O nome combina o arquivo de origem e o momento da geração, por exemplo
-    `ata_reuniao_exemplo_20260930_1432.html`.
+    `ata_reuniao_exemplo_20260930_1432.html` (`..._rascunho.html` para um
+    rascunho).
     """
     pasta.mkdir(parents=True, exist_ok=True)
     momento = datetime.now().strftime("%Y%m%d_%H%M")
-    caminho = pasta / f"ata_{Path(nome_arquivo_origem).stem}_{momento}.html"
-    caminho.write_text(gerar_html(ata, nome_arquivo_origem), encoding="utf-8")
+    sufixo = "_rascunho" if rascunho else ""
+    caminho = pasta / f"ata_{Path(nome_arquivo_origem).stem}_{momento}{sufixo}.html"
+    caminho.write_text(gerar_html(ata, nome_arquivo_origem, rascunho=rascunho), encoding="utf-8")
     return caminho

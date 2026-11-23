@@ -40,8 +40,9 @@ def _formatar_registro(registro: dict) -> str:
 
 
 def _buscar_reuniao_anterior(termo: str, transcricao_atual: str | None = None) -> str:
-    """Texto devolvido ao modelo. Cada reunião aparece uma vez só, e a própria
-    reunião em análise (mesma transcrição, numa reanálise) fica de fora."""
+    """Texto devolvido ao modelo. Cada reunião aparece uma vez só, a própria
+    reunião em análise (mesma transcrição, numa reanálise) fica de fora, e só
+    entram atas aprovadas: rascunho e rejeitada não são memória do agente."""
     registros = buscar_atas_por_palavra_chave(termo)
     if transcricao_atual:
         atual = hash_transcricao(transcricao_atual)

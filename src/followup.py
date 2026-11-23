@@ -26,7 +26,9 @@ Modo de envio:
 
 As tarefas só são marcadas como cobradas (`ultimo_followup_em`,
 `total_followups`) depois que o n8n responde com sucesso (HTTP 2xx). Cada
-execução vai para data/followup.log, com os e-mails mascarados.
+execução vai para data/followup.log, com os e-mails mascarados, e para a
+auditoria (evento `followup_executado`: só contagens e destinos mascarados).
+Só entram tarefas de atas aprovadas (`database.tarefas_vencidas`).
 """
 
 import json
@@ -38,6 +40,7 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
+import auditoria
 import database
 from database import TarefaRegistrada
 from datas import data_iso, formatar_br
@@ -302,6 +305,26 @@ def _resumo_para_log(relatorio: RelatorioFollowup) -> str:
     return " ".join(partes)
 
 
+def _auditar(relatorio: RelatorioFollowup) -> None:
+    """Evento `followup_executado`: contagens e destinos mascarados, sem nomes."""
+    plano = relatorio.plano
+    auditoria.registrar(
+        auditoria.FOLLOWUP_EXECUTADO, "followup", None,
+        {
+            "modo": plano.modo,
+            "hoje": plano.hoje.isoformat(),
+            "enviado": relatorio.enviado,
+            "responsaveis": len(plano.grupos),
+            "tarefas": plano.total_tarefas,
+            "marcadas": relatorio.marcadas,
+            "cobradas_recentemente": plano.cobradas_recentemente,
+            "sem_email": sum(plano.sem_email.values()),
+            "destinos": sorted({mascarar_email(plano.destino(g)) for g in plano.grupos}),
+            "erro": relatorio.erro,
+        },
+    )
+
+
 def _motivo_da_falha(erro: requests.RequestException) -> str:
     if isinstance(erro, requests.Timeout):
         return f"o n8n não respondeu em {TIMEOUT_SEGUNDOS} segundos"
@@ -340,6 +363,7 @@ def executar(
         )
     if not plano.grupos:
         registrar_log(_resumo_para_log(relatorio))
+        _auditar(relatorio)
         return relatorio
 
     try:
@@ -350,6 +374,7 @@ def executar(
     except requests.RequestException as erro:
         relatorio.erro = _motivo_da_falha(erro)
         registrar_log(_resumo_para_log(relatorio))
+        _auditar(relatorio)
         return relatorio
 
     relatorio.enviado = True
@@ -358,4 +383,5 @@ def executar(
         ids = [item.tarefa.id for grupo in plano.grupos for item in grupo.itens]
         relatorio.marcadas = database.registrar_followup(ids, momento)
     registrar_log(_resumo_para_log(relatorio))
+    _auditar(relatorio)
     return relatorio
