@@ -207,6 +207,42 @@ def sincronizar_status(tarefa: TarefaRegistrada) -> ResultadoSincronizacao | Non
         return ResultadoSincronizacao(False, mensagem)
 
 
+def arquivar_cartoes(cartoes) -> tuple[int, list[str]]:
+    """Arquiva os cartões [(tarefa_id, card_id)] de tarefas que deixaram de
+    existir (ex.: ata excluída). Nunca levanta erro do Trello: devolve
+    (quantos foram arquivados, avisos). Cada resultado é auditado."""
+    cartoes = list(cartoes)
+    if not cartoes:
+        return 0, []
+    try:
+        config = trello.carregar_config()
+    except trello.TrelloError as erro:
+        for tarefa_id, card_id in cartoes:
+            _auditar_falha(tarefa_id, "arquivar_exclusao", erro, card_id)
+        mensagem = (
+            f"{len(cartoes)} cartão(ões) não foram arquivados no Trello: {erro} "
+            f"Arquive à mão: {', '.join(card for _, card in cartoes)}."
+        )
+        registrar_erro(mensagem)
+        return 0, [mensagem]
+    arquivados, avisos = 0, []
+    for tarefa_id, card_id in cartoes:
+        try:
+            trello.arquivar_cartao(card_id, config=config)
+        except trello.TrelloError as erro:
+            mensagem = f"Cartão {card_id} (tarefa #{tarefa_id}) não foi arquivado: {erro}"
+            registrar_erro(mensagem)
+            _auditar_falha(tarefa_id, "arquivar_exclusao", erro, card_id)
+            avisos.append(mensagem)
+            continue
+        arquivados += 1
+        auditoria.registrar(
+            auditoria.TRELLO_CARTAO_ARQUIVADO, "tarefa", tarefa_id,
+            {"card_id": card_id, "motivo": "ata_excluida"},
+        )
+    return arquivados, avisos
+
+
 # ── Vencimento ────────────────────────────────────────────────────────────
 
 

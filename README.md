@@ -12,6 +12,13 @@ por uma pessoa, e tudo o que o sistema faz fica num **log de auditoria
 append-only e verificável** (cadeia de hashes SHA-256). Veja
 [Governança: auditoria e revisão humana](#governança-auditoria-e-revisão-humana).
 
+Privacidade: os dados pessoais da transcrição podem ser **anonimizados**
+antes do envio ao Gemini (e-mails, telefones, CPFs, CNPJs, nomes dos
+participantes e termos sensíveis viram marcadores), os dados antigos são
+**expurgados** por prazo de retenção e uma ata pode ser **excluída** a
+pedido do titular. O que sai da máquina, para quem, os riscos e as
+considerações sobre a LGPD estão em [`docs/GOVERNANCA.md`](docs/GOVERNANCA.md).
+
 Veja uma ata gerada a partir de uma reunião fictícia em
 [`docs/exemplo_ata.html`](docs/exemplo_ata.html) (baixe e abra no navegador).
 
@@ -25,13 +32,14 @@ flowchart LR
 
     MIDIA -->|"ffmpeg + Gemini<br/>(transcrição)"| TRANS["transcricoes/*.txt"]
     TEAMS -->|"conversão local"| TRANS
-    TXT --> GIN
-    TRANS --> GIN
+    TXT --> ANON["Anonimização (opcional)<br/>dados pessoais → marcadores<br/>mapeamento só na memória"]
+    TRANS --> ANON
+    ANON --> GIN
 
     subgraph AGENTE["Agente (OpenAI Agents SDK + Gemini)"]
         GIN["Guardrail de entrada<br/>é uma reunião?"] --> LLM["Meeting Analyst"]
         LLM <-->|"tool buscar_reuniao_anterior"| DB[("SQLite<br/>reunioes")]
-        LLM --> GOUT["Guardrail de saída<br/>responsáveis e prazos válidos?"]
+        LLM --> GOUT["Guardrail de saída<br/>restaura os valores reais;<br/>responsáveis e prazos válidos?"]
     end
 
     GOUT --> ATA["Ata validada<br/>(Pydantic)"]
@@ -58,6 +66,10 @@ flowchart LR
     DB -. "eventos" .-> AUD
     TRELLO -. "eventos" .-> AUD
     FUP -. "eventos" .-> AUD
+    LIMPAR["CLI: limpar-dados<br/>(retenção)"] -->|"expurga"| HTML
+    LIMPAR -->|"expurga"| TRANS
+    EXCLUIR["CLI: atas excluir --confirmar<br/>(direito de exclusão)"] -->|"apaga ata e tarefas"| DB
+    EXCLUIR -->|"arquiva cartões"| TRELLO
 ```
 
 Só tarefas de **atas aprovadas** entram no Trello, no follow-up e na busca
@@ -124,6 +136,12 @@ no histórico (memória do agente).
   completo, chave ou token entre no log. Falha ao auditar nunca derruba o
   fluxo nem perde a ata. Veja
   [Governança](#governança-auditoria-e-revisão-humana).
+- **Anonimização antes do provedor, restauração antes dos guardrails:** com
+  `--anonimizar`, o Gemini recebe marcadores ([PESSOA_1], [EMAIL_1]...) em
+  vez dos dados pessoais, inclusive nos resultados da busca no histórico. O
+  guardrail de saída restaura os valores reais na ata e só então valida os
+  responsáveis. O mapeamento nunca vai para disco, banco, log ou auditoria.
+  Veja [Privacidade](#privacidade-anonimização-retenção-e-exclusão).
 - **Rotação automática de modelos:** com cota diária esgotada ou instabilidade
   persistente, o agente passa para o próximo modelo da lista, levando as
   consultas ao histórico já feitas. Veja [Limites do plano gratuito do
@@ -154,9 +172,9 @@ AgenteHT/
 ├── samples/        # transcrições de exemplo para teste
 ├── tests/          # testes automatizados
 ├── n8n/            # workflows do n8n: envio da ata e cobrança de tarefas vencidas
-├── config/         # responsaveis.exemplo.json (o responsaveis.json real fica fora do git)
+├── config/         # exemplos de responsaveis.json e termos_sensiveis.txt (os reais ficam fora do git)
 ├── scripts/        # agendar_followup.ps1 (Agendador de Tarefas do Windows)
-├── docs/           # exemplo de ata gerada (reunião fictícia)
+├── docs/           # GOVERNANCA.md (fluxo de dados, controles, LGPD) e exemplo de ata (reunião fictícia)
 ├── assets/         # logo usada na ata em HTML
 ├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
 ├── data/           # agenteht.db (atas, tarefas, auditoria), backups e logs (fora do controle de versão)
@@ -304,7 +322,18 @@ copy .env.example .env
 
     Veja [Governança: auditoria e revisão humana](#governança-auditoria-e-revisão-humana).
 
-11. **Rode os testes**:
+11. **Proteja os dados pessoais** (anonimização, retenção e exclusão):
+
+    ```powershell
+    python src/main.py samples/reuniao_exemplo.txt --anonimizar   # mascara antes do Gemini
+    python src/main.py limpar-dados                               # só simula
+    python src/main.py limpar-dados --aplicar
+    python src/main.py atas excluir 12 --confirmar                # a pedido do titular
+    ```
+
+    Veja [Privacidade](#privacidade-anonimização-retenção-e-exclusão).
+
+12. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
@@ -879,6 +908,89 @@ coerente, ou apagar as últimas linhas; sem uma âncora externa, isso não é
 detectável. Por isso `auditoria verificar` mostra o último hash: anote-o (ou
 guarde fora da máquina) para comparar depois.
 
+## Privacidade: anonimização, retenção e exclusão
+
+O documento completo (fluxo de dados, o que sai da máquina e para quem, o que
+fica guardado, controles, riscos e LGPD) está em
+[`docs/GOVERNANCA.md`](docs/GOVERNANCA.md).
+
+### Anonimização
+
+Com `--anonimizar` (ou `AGENTEHT_ANONIMIZAR=1` no `.env`; o padrão é
+desligada), a transcrição é mascarada antes de ir ao Gemini:
+
+| Dado | Marcador | Como é detectado |
+| --- | --- | --- |
+| E-mail | `[EMAIL_1]` | formato `nome@dominio` |
+| Telefone brasileiro | `[TELEFONE_1]` | com ou sem +55 e DDD, 8 ou 9 dígitos (intervalos de anos como "2025-2026" ficam de fora) |
+| CPF | `[CPF_1]` | com ou sem pontuação, **só com dígitos verificadores válidos** |
+| CNPJ | `[CNPJ_1]` | idem |
+| Participante | `[PESSOA_1]` | quem fala no formato "Nome: fala"; o nome completo e o primeiro nome, sem diferenciar acento e caixa, só em palavra inteira ("Ana" não casa em "Banana") |
+| Termo sensível | `[TERMO_1]` | um por linha em `config/termos_sensiveis.txt` (fora do git; copie de `config/termos_sensiveis.exemplo.txt`) |
+
+- **Mapeamento:** o mesmo valor sempre vira o mesmo marcador durante a
+  execução. O mapeamento fica só na memória: nunca vai para disco, banco,
+  log ou auditoria.
+- **Instrução ao modelo:** o agente é orientado a manter os marcadores
+  exatamente como estão.
+- **Restauração:** os valores reais voltam em todos os campos da ata antes
+  dos guardrails de saída e da gravação. Um marcador que o modelo inventou
+  fica como veio, com um aviso que mostra o marcador, nunca um valor.
+- **Memória entre reuniões:** a busca que o modelo pede com marcadores é
+  traduzida para os valores reais e feita no banco local. O resultado volta
+  anonimizado com o mesmo mapeamento, inclusive os responsáveis e os
+  falantes das atas antigas, que ganham marcadores novos.
+- **Terminal e auditoria:** o terminal mostra só a contagem (ex.: "11 dados
+  mascarados: 1 e-mail, 1 telefone, 1 CPF, 1 CNPJ, 1 termo sensível, 6
+  menções a pessoas"). A auditoria registra `anonimizacao_aplicada` só com
+  contagens.
+
+**Áudio e vídeo:** a gravação vai inteira ao Gemini para ser transcrita, e
+isso não dá para anonimizar. Com `--anonimizar` numa gravação, o terminal
+avisa que a transcrição foi feita sobre o arquivo original e que a
+anonimização vale só para a análise do texto. As transcrições do Teams
+(`.vtt`/`.docx`) são convertidas localmente e ficam protegidas por inteiro.
+
+**Limites:** a detecção é por regras, não por IA.
+- **Pode deixar passar:** nomes de clientes e pessoas citadas que não
+  falaram e não estão na lista de termos, sobrenomes ditos sozinhos e
+  apelidos.
+- **Pode mascarar demais:** em casos raros.
+- **Primeiro nome:** volta na ata como o nome completo do participante.
+
+### Retenção: `limpar-dados`
+
+| Configuração | Padrão | O que apaga |
+| --- | --- | --- |
+| `AGENTEHT_RETENCAO_DIAS` | 90 | `transcricoes/*.txt` (cache) e `output/*.html` mais antigos que o prazo |
+| `AGENTEHT_RETENCAO_BACKUPS_DIAS` | 30 | `data/backups/*.db` mais antigos que o prazo, **mantendo sempre os 3 mais recentes** |
+
+`python src/main.py limpar-dados` só mostra o que seria apagado; com
+`--aplicar`, apaga e registra `dados_expurgados` na auditoria (contagens e
+bytes liberados). A idade é a data de modificação do arquivo. O banco
+principal nunca é apagado.
+
+### Exclusão: `atas excluir ID --confirmar`
+
+Para atender ao pedido de um titular:
+1. Faz backup do banco (`data/backups/..._antes_exclusao_ata_N.db`).
+2. Apaga a ata e as tarefas dela.
+3. Arquiva no Trello os cartões ligados; uma falha vira aviso com o id do
+   cartão.
+4. Apaga os HTMLs (`output/ata_<arquivo>_*.html`) e a transcrição em cache
+   (`transcricoes/<arquivo>.txt`) daquela ata.
+5. Registra `ata_excluida` na auditoria, só com ids e contagens. A auditoria
+   anterior fica intacta.
+
+Sem `--confirmar`, só mostra o que seria apagado. Se outra ata vier de um
+arquivo com o mesmo nome, os arquivos ficam, porque podem ser dela, e isso
+vira aviso.
+
+O backup feito antes da exclusão ainda contém a ata até sair pelo
+`limpar-dados`. Cartões arquivados continuam no Trello, e e-mails já
+enviados não voltam. Veja os detalhes em
+[`docs/GOVERNANCA.md`](docs/GOVERNANCA.md).
+
 ## Limitações conhecidas
 
 - **Similaridade não é semântica:** a correspondência de tarefas compara
@@ -902,6 +1014,12 @@ guarde fora da máquina) para comparar depois.
   precisa ter o mesmo nome na ata e em `config/responsaveis.json` (sem
   diferença de acento ou caixa): "Júlia" e "Júlia Santos" não casam.
 
+- **Anonimização por regras:** não pega nomes fora da lista de participantes
+  e de `config/termos_sensiveis.txt`, sobrenomes sozinhos nem apelidos; e a
+  gravação de áudio/vídeo vai ao Gemini sem anonimização (só a análise do
+  texto é protegida). Veja [`docs/GOVERNANCA.md`](docs/GOVERNANCA.md).
+- **Exclusão não alcança tudo:** backups recentes, cartões arquivados no
+  Trello, e-mails já enviados e logs antigos guardam o que já registraram.
 - **Auditoria sem âncora externa:** a cadeia de hashes detecta adulteração no
   meio do log, mas não a reescrita completa nem o corte das últimas linhas
   por quem tem acesso ao arquivo. Guarde o último hash de `auditoria
@@ -956,6 +1074,9 @@ guarde fora da máquina) para comparar depois.
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
   - ✅ Log de auditoria append-only e verificável, e revisão humana das atas
     (rascunho → aprovada/rejeitada) antes de qualquer efeito. *(concluída)*
+  - ✅ Anonimização antes do envio ao Gemini, retenção (`limpar-dados`),
+    exclusão a pedido do titular e documento de governança
+    ([`docs/GOVERNANCA.md`](docs/GOVERNANCA.md)). *(concluída)*
 
 > Status atual: **Fase 4 em andamento — importação de transcrições do Teams
 > (`.vtt` e `.docx`) concluída; integração via Graph API pendente.**

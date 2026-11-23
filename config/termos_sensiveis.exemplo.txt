@@ -1,0 +1,8 @@
+# Termos sensíveis para a anonimização (python src/main.py ... --anonimizar).
+# Copie para config/termos_sensiveis.txt (fora do git) e troque pelos reais:
+# um termo por linha, por exemplo nomes de clientes, projetos ou fornecedores.
+# Linhas vazias e começadas por # são ignoradas. Cada termo vira [TERMO_N],
+# sem diferenciar acento e caixa e só em palavra inteira.
+Cliente Fictício Alfa
+Projeto Netuno
+Fornecedora Exemplo Ltda

@@ -86,3 +86,15 @@ REGRAS OBRIGATÓRIAS:
 - Escreva toda a ata em português do Brasil, em tom profissional e direto.
 - Responda somente com a ata no formato estruturado solicitado.
 """
+
+# Acrescentado às instruções só com a anonimização ligada (anonimizacao.py).
+INSTRUCAO_ANONIMIZACAO = """\
+DADOS ANONIMIZADOS:
+A transcrição usa marcadores como [PESSOA_1], [EMAIL_1], [TELEFONE_1],
+[CPF_1], [CNPJ_1] e [TERMO_1] no lugar de dados pessoais. Eles são
+substitutos de valores reais: mantenha cada marcador EXATAMENTE como está,
+com colchetes e número, em todos os campos da ata (inclusive no responsável
+das tarefas). Não invente marcadores novos, não tente adivinhar os valores e
+não troque um marcador por outro. Nas buscas no histórico, você pode usar
+os marcadores como termo.
+"""

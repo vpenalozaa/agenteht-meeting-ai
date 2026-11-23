@@ -11,6 +11,11 @@ Se um modelo fica sem cota diária ou segue instável depois dos retries, o
 agente passa para o próximo da lista de fallback, levando junto as consultas
 ao histórico já feitas. Quando a data da reunião é informada (--data), ela
 entra nas instruções como referência para converter prazos em datas.
+
+Anonimização (opcional, anonimizacao.py): os dados pessoais da transcrição
+viram marcadores antes de sair da máquina; o guardrail de saída restaura os
+valores reais na ata antes de corrigi-la, e só então ela é salva. O
+mapeamento fica só na memória desta execução.
 """
 
 import math
@@ -45,9 +50,11 @@ from guardrails import (
     validar_entrada,
     validar_saida,
 )
+import auditoria
+from anonimizacao import Anonimizador, carregar_termos
 from datas import descrever_data, formatar_br
 from models import Ata
-from prompt import SYSTEM_PROMPT
+from prompt import INSTRUCAO_ANONIMIZACAO, SYSTEM_PROMPT
 from database import salvar_ata
 from integracao_trello import avisar_vencimentos
 from revisao import auditar_gravacao, revisao_ligada
@@ -224,7 +231,9 @@ def tentar_modelos[T](executar: Callable[[str], T], tarefa: str = "gerar a ata")
 
 
 def _instrucoes(
-    consultas_historico: dict[str, str], data_reuniao: date | None = None
+    consultas_historico: dict[str, str],
+    data_reuniao: date | None = None,
+    anonimizada: bool = False,
 ) -> str:
     """SYSTEM_PROMPT mais a data informada da reunião e as buscas no histórico
     já feitas por um modelo anterior.
@@ -233,9 +242,11 @@ def _instrucoes(
     que falhou. Entregar os resultados já obtidos evita que o novo modelo
     gaste chamadas repetindo as mesmas buscas.
     """
-    if not consultas_historico and data_reuniao is None:
+    if not consultas_historico and data_reuniao is None and not anonimizada:
         return SYSTEM_PROMPT
     partes = [SYSTEM_PROMPT.rstrip()]
+    if anonimizada:
+        partes.append(INSTRUCAO_ANONIMIZACAO.rstrip())
     if data_reuniao is not None:
         partes += [
             "DATA DA REUNIÃO INFORMADA:",
@@ -260,6 +271,7 @@ def _criar_agente(
     modelo: str,
     consultas_historico: dict[str, str],
     data_reuniao: date | None = None,
+    anonimizada: bool = False,
 ) -> Agent[ContextoAnalise]:
     client = openai.AsyncOpenAI(
         api_key=api_key,
@@ -270,7 +282,7 @@ def _criar_agente(
         name="Analista de Reuniões",
         # Fixadas na criação: só entram as consultas de modelos anteriores, não
         # as que este modelo fizer (essas ele já vê na própria conversa).
-        instructions=_instrucoes(consultas_historico, data_reuniao),
+        instructions=_instrucoes(consultas_historico, data_reuniao, anonimizada),
         model=OpenAIChatCompletionsModel(model=modelo, openai_client=client),
         model_settings=ModelSettings(
             retry=ModelRetrySettings(
@@ -293,9 +305,13 @@ def _executar(api_key: str, modelo: str, contexto: ContextoAnalise) -> RunResult
     try:
         return Runner.run_sync(
             _criar_agente(
-                api_key, modelo, dict(contexto.consultas_historico), contexto.data_reuniao
+                api_key,
+                modelo,
+                dict(contexto.consultas_historico),
+                contexto.data_reuniao,
+                anonimizada=contexto.anonimizador is not None,
             ),
-            contexto.transcricao,
+            contexto.texto_para_o_modelo,
             context=contexto,
             max_turns=MAX_TURNOS,
         )
@@ -321,10 +337,20 @@ def _executar(api_key: str, modelo: str, contexto: ContextoAnalise) -> RunResult
         raise AgenteError(f"Falha na execução do agente: {erro}") from erro
 
 
+def _preparar_anonimizacao(contexto: ContextoAnalise) -> Anonimizador:
+    """Anonimiza a transcrição do contexto e mostra só as contagens."""
+    anonimizador = Anonimizador.para_transcricao(contexto.transcricao, termos=carregar_termos())
+    contexto.anonimizador = anonimizador
+    contexto.transcricao_anonimizada = anonimizador.anonimizar(contexto.transcricao)
+    print(f"🔒  Anonimização: {anonimizador.descrever_contagem()}.", flush=True)
+    return anonimizador
+
+
 def analisar_reuniao(
     transcricao: str,
     arquivo_origem: str = "<sem arquivo>",
     data_reuniao: date | None = None,
+    anonimizar: bool = False,
 ) -> Ata:
     """Analisa a transcrição de uma reunião, salva no histórico e devolve a ata.
 
@@ -334,11 +360,14 @@ def analisar_reuniao(
     mas recebe as buscas no histórico que o anterior já fez. `arquivo_origem`
     só identifica a ata no histórico local. `data_reuniao`, se informada, é a
     referência para os prazos e preenche a data da ata quando a transcrição
-    não a menciona.
+    não a menciona. Com `anonimizar`, o modelo recebe a transcrição com os
+    dados pessoais trocados por marcadores (veja anonimizacao.py), e a ata
+    devolvida já vem com os valores reais restaurados.
     """
     api_key = carregar_api_key()
     # Um contexto só para todos os modelos: carrega as consultas ao histórico.
     contexto = ContextoAnalise(transcricao=transcricao.strip(), data_reuniao=data_reuniao)
+    anonimizador = _preparar_anonimizacao(contexto) if anonimizar else None
     resultado = tentar_modelos(lambda modelo: _executar(api_key, modelo, contexto))
 
     ata = resultado.final_output_as(Ata, raise_if_incorrect_type=True)
@@ -353,7 +382,7 @@ def analisar_reuniao(
         # ganharem prazo_data têm o vencimento levado ao Trello depois do
         # commit (só se a ata estiver aprovada); falha lá só gera aviso. A
         # gravação é auditada (auditar_gravacao nunca levanta erro).
-        salvar_ata(
+        ata_id = salvar_ata(
             ata,
             arquivo_origem,
             transcricao=contexto.transcricao,
@@ -362,6 +391,13 @@ def analisar_reuniao(
             ao_gravar=auditar_gravacao,
         )
     except OSError as erro:
+        ata_id = None
         print(f"⚠️  Não foi possível salvar a ata no histórico: {erro}", file=sys.stderr)
 
+    if anonimizador is not None:
+        # Só contagens: o mapeamento marcador ↔ valor nunca sai da memória.
+        auditoria.registrar(
+            auditoria.ANONIMIZACAO_APLICADA, "ata", ata_id,
+            {**anonimizador.resumo_para_auditoria(), "arquivo": arquivo_origem},
+        )
     return ata

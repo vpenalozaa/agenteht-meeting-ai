@@ -58,6 +58,9 @@ TRELLO_FALHOU = "trello_falhou"
 FOLLOWUP_EXECUTADO = "followup_executado"
 DEDUPLICACAO_APLICADA = "deduplicacao_aplicada"
 MIGRACAO_REVISAO = "migracao_revisao"
+ANONIMIZACAO_APLICADA = "anonimizacao_aplicada"
+DADOS_EXPURGADOS = "dados_expurgados"
+ATA_EXCLUIDA = "ata_excluida"
 
 # ── Esquema ───────────────────────────────────────────────────────────────
 
