@@ -1,0 +1,117 @@
+{
+  "name": "agente ht - follow-up de tarefas vencidas",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "followup",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        0
+      ],
+      "id": "8c1f4a52-6b0e-4d7e-9a43-1f5e2c7d9b10",
+      "name": "Webhook",
+      "webhookId": "3e9b7d21-5c4a-4f8e-b2d6-7a1c0e9f4b23"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "body.cobrancas",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        464,
+        0
+      ],
+      "id": "a2d4e6f8-1b3c-4d5e-8f70-92a4b6c8d0e1",
+      "name": "Split por responsável"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Monta o e-mail de cobrança de UM responsável (o Split Out já separou).\nconst esc = (s) => String(s ?? '')\n  .replace(/&/g, '&amp;').replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\n\nconst c = $json;\nconst tarefas = Array.isArray(c.tarefas) ? c.tarefas : [];\nconst total = tarefas.length;\nconst plural = total === 1 ? 'tarefa vencida' : 'tarefas vencidas';\n\nconst linhas = tarefas.map((t, i) => {\n  const fundo = i % 2 === 0 ? '#f8fafd' : '#eef3f9';\n  const dias = Number(t.dias_atraso) || 0;\n  const atraso = dias === 1 ? '1 dia' : `${dias} dias`;\n  const corAtraso = dias >= 7 ? '#a12b2b' : (dias >= 3 ? '#8a5a00' : '#0284c7');\n  const trello = t.trello_url\n    ? `<a href=\"${esc(t.trello_url)}\" style=\"color:#0284c7;text-decoration:none;\">Abrir cartão</a>`\n    : '<span style=\"color:#8a9bb0;\">—</span>';\n  const original = t.prazo_original\n    ? `<div style=\"color:#5f7186;font-size:12px;\">\"${esc(t.prazo_original)}\"</div>`\n    : '';\n  return `<tr>\n    <td style=\"padding:10px 12px;background:${fundo};border-bottom:1px solid #e3eaf3;\">${esc(t.descricao)}\n      <div style=\"color:#5f7186;font-size:12px;margin-top:2px;\">${esc(t.reuniao)}</div></td>\n    <td style=\"padding:10px 12px;background:${fundo};border-bottom:1px solid #e3eaf3;white-space:nowrap;\">${esc(t.prazo)}${original}</td>\n    <td style=\"padding:10px 12px;background:${fundo};border-bottom:1px solid #e3eaf3;white-space:nowrap;color:${corAtraso};font-weight:600;\">${atraso}</td>\n    <td style=\"padding:10px 12px;background:${fundo};border-bottom:1px solid #e3eaf3;white-space:nowrap;\">${trello}</td>\n  </tr>`;\n}).join('');\n\nconst aviso = c.destinatario_real\n  ? `<div style=\"margin:0 0 16px;padding:10px 14px;background:#fdf0d5;color:#8a5a00;border-radius:6px;font-size:13px;\">\n      Modo teste: em produção, este e-mail iria para ${esc(c.responsavel)} &lt;${esc(c.destinatario_real)}&gt;.</div>`\n  : '';\n\nconst th = 'padding:10px 12px;text-align:left;background:#0d1526;color:#e0f2fe;font-size:13px;font-weight:600;';\n\nconst html = `<!doctype html>\n<html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>${esc(c.assunto)}</title></head>\n<body style=\"margin:0;padding:24px;background:#eef3f9;font-family:'Segoe UI',system-ui,sans-serif;color:#263241;\">\n  <div style=\"max-width:720px;margin:0 auto;background:#ffffff;border:1px solid #d8e2ee;border-radius:10px;overflow:hidden;\">\n    <div style=\"background:#0b1120;border-bottom:3px solid #38bdf8;padding:24px 32px;\">\n      <div style=\"color:#38bdf8;font-size:13px;font-weight:700;letter-spacing:2px;text-transform:uppercase;\">NovaSec IA</div>\n      <h1 style=\"margin:6px 0 4px;color:#ffffff;font-size:24px;\">Tarefas vencidas</h1>\n      <div style=\"color:#94a9c2;font-size:13px;\">${total} ${plural} em seu nome</div>\n    </div>\n    <div style=\"padding:24px 32px;\">\n      ${aviso}\n      <p style=\"margin:0 0 16px;font-size:15px;\">Olá, ${esc(c.responsavel)}.</p>\n      <p style=\"margin:0 0 20px;font-size:15px;\">As tarefas abaixo passaram do prazo combinado nas reuniões.\n        Se alguma já foi feita ou mudou de prazo, avise quem conduz o acompanhamento.</p>\n      <table style=\"width:100%;border-collapse:collapse;border:1px solid #dbe5f0;font-size:14px;\">\n        <thead><tr>\n          <th style=\"${th}\">Tarefa</th><th style=\"${th}\">Prazo</th>\n          <th style=\"${th}\">Atraso</th><th style=\"${th}\">Trello</th>\n        </tr></thead>\n        <tbody>${linhas}</tbody>\n      </table>\n    </div>\n    <div style=\"padding:16px 32px;background:#f8fafd;border-top:1px solid #e6edf5;color:#8a9bb0;font-size:12px;\">\n      Enviado automaticamente pelo AgenteHT · NovaSec IA\n    </div>\n  </div>\n</body></html>`;\n\nreturn { json: { email: c.email, assunto: c.assunto, html } };\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        688,
+        0
+      ],
+      "id": "b3e5f7a9-2c4d-4e6f-9a81-03b5c7d9e1f2",
+      "name": "Montar e-mail"
+    },
+    {
+      "parameters": {
+        "fromEmail": "voce@exemplo.com",
+        "toEmail": "={{ $json.email }}",
+        "subject": "={{ $json.assunto }}",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        912,
+        0
+      ],
+      "id": "c4f6a8b0-3d5e-4f70-8b92-14c6d8e0f2a3",
+      "name": "Send an Email",
+      "webhookId": "d5a7b9c1-4e6f-4081-9ca3-25d7e9f1a3b4",
+      "credentials": {
+        "smtp": {
+          "id": "tG34qXIL8FDIr2wR",
+          "name": "SMTP account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Split por responsável",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split por responsável": {
+      "main": [
+        [
+          {
+            "node": "Montar e-mail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar e-mail": {
+      "main": [
+        [
+          {
+            "node": "Send an Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

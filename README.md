@@ -38,6 +38,10 @@ flowchart LR
     TAREFAS -->|"trello enviar<br/>(ou --trello após a ata)"| TRELLO["Trello<br/>cartões nas listas"]
     CLI -->|"mudou o status:<br/>move ou arquiva o cartão"| TRELLO
     TRELLO -. "trello_card_id" .-> TAREFAS
+    AGENDA["Agendador do Windows<br/>dias úteis, 9h"] -->|"followup"| FUP["Follow-up<br/>vencidas por responsável"]
+    TAREFAS --> FUP
+    FUP -->|"webhook /followup<br/>(marca só se 2xx)"| N8N
+    N8N --> COBRANCA["E-mail de cobrança<br/>(um por responsável)"]
     ATA --> HTML["output/ata_*.html"]
     HTML -->|"webhook"| N8N["n8n"]
     N8N --> EMAIL["E-mail"]
@@ -86,6 +90,12 @@ flowchart LR
   idempotente (o id do cartão fica no banco) e o Trello só acompanha: uma
   falha lá nunca desfaz o status local nem a ata. Veja
   [Integração com o Trello](#integração-com-o-trello).
+- **Follow-up seguro por padrão:** a cobrança das tarefas vencidas roda pelo
+  Agendador do Windows e envia os dados ao n8n, que monta e manda o e-mail.
+  Sem `--producao`, todo e-mail vai para um endereço de teste; a mesma
+  tarefa não é cobrada de novo antes de um intervalo mínimo; e uma tarefa só
+  conta como cobrada depois que o n8n confirma o recebimento. Veja
+  [Follow-up de tarefas vencidas](#follow-up-de-tarefas-vencidas).
 - **Rotação automática de modelos:** com cota diária esgotada ou instabilidade
   persistente, o agente passa para o próximo modelo da lista, levando as
   consultas ao histórico já feitas. Veja [Limites do plano gratuito do
@@ -115,7 +125,9 @@ AgenteHT/
 ├── src/            # código principal do agente
 ├── samples/        # transcrições de exemplo para teste
 ├── tests/          # testes automatizados
-├── n8n/            # workflow do n8n que envia a ata por e-mail
+├── n8n/            # workflows do n8n: envio da ata e cobrança de tarefas vencidas
+├── config/         # responsaveis.exemplo.json (o responsaveis.json real fica fora do git)
+├── scripts/        # agendar_followup.ps1 (Agendador de Tarefas do Windows)
 ├── docs/           # exemplo de ata gerada (reunião fictícia)
 ├── assets/         # logo usada na ata em HTML
 ├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
@@ -240,7 +252,17 @@ copy .env.example .env
 
    Veja [Integração com o Trello](#integração-com-o-trello).
 
-9. **Rode os testes**:
+9. **Cobre as tarefas vencidas** (depois de configurar responsáveis e n8n):
+
+   ```powershell
+   python src/main.py followup --simular    # mostra o que seria enviado
+   python src/main.py followup              # modo teste (FOLLOWUP_EMAIL_TESTE)
+   python src/main.py followup --producao   # cobra os responsáveis de verdade
+   ```
+
+   Veja [Follow-up de tarefas vencidas](#follow-up-de-tarefas-vencidas).
+
+10. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
@@ -613,6 +635,110 @@ mensagem de erro passa por um filtro que os troca por `***`.
 transação, depois de um backup automático em
 `data/backups/agenteht_AAAAMMDD_HHMMSS_antes_migracao.db`.
 
+## Follow-up de tarefas vencidas
+
+Cobra por e-mail os responsáveis por tarefas vencidas. O Agendador de
+Tarefas do Windows roda `python src/main.py followup`; o comando envia um
+único `POST` ao webhook do n8n com as cobranças agrupadas por responsável, e
+o workflow `n8n/workflow_followup.json` manda um e-mail para cada um.
+
+**Quais tarefas são cobradas:**
+
+- `pendente` ou `em_andamento` com `prazo_data` **anterior** a hoje
+  (vencer hoje ainda não é atraso). Concluídas e canceladas nunca.
+- **Tarefas sem `prazo_data` nunca são cobradas:** sem data não há atraso.
+  Prazos vagos ("em breve", "no próximo sprint") ficam só como texto.
+- Não cobradas nos últimos `FOLLOWUP_INTERVALO_DIAS` dias (padrão 2).
+- Com o responsável mapeado em `config/responsaveis.json`. Sem e-mail (ou
+  sem responsável), a tarefa não é cobrada e aparece num aviso no resumo e
+  no log.
+
+**Configuração:**
+
+1. **Responsáveis:** copie o exemplo e troque pelos e-mails reais. Os nomes
+   são comparados sem acento e sem maiúsculas ("julia" casa com "Júlia").
+   O arquivo real está no `.gitignore`; só o exemplo, com dados fictícios,
+   é versionado.
+
+   ```powershell
+   Copy-Item config\responsaveis.exemplo.json config\responsaveis.json
+   ```
+
+   ```json
+   { "Júlia": "julia@exemplo.com", "Marcos": "marcos@exemplo.com" }
+   ```
+
+2. **`.env`:**
+
+   ```
+   FOLLOWUP_EMAIL_TESTE=seu.email@exemplo.com   # modo teste (recomendado no começo)
+   FOLLOWUP_INTERVALO_DIAS=2                    # opcional
+   FOLLOWUP_WEBHOOK_URL=http://127.0.0.1:5678/webhook/followup   # opcional, é o padrão
+   ```
+
+3. **n8n:** importe e publique o workflow (passo a passo abaixo).
+
+**Modo teste e produção:**
+
+| Como roda | Para quem vai o e-mail | Marca como cobrada? |
+| --- | --- | --- |
+| `followup --simular` | ninguém (não chama o n8n nem grava nada) | não |
+| `followup` com `FOLLOWUP_EMAIL_TESTE` | tudo para o e-mail de teste; o assunto diz quem receberia (`[TESTE · seria para Júlia <...>]`) | não |
+| `followup` sem `FOLLOWUP_EMAIL_TESTE` | ninguém: o comando recusa e pede `--producao` | não |
+| `followup --producao` | cada responsável recebe o seu | sim, se o n8n responder 2xx |
+
+O modo teste não marca as tarefas como cobradas, para os testes não
+segurarem a cobrança real pelo intervalo mínimo. `--hoje AAAA-MM-DD` troca a
+data de referência, para testar.
+
+**Registro:** cada envio (ou falha) vai para `data/followup.log` com modo,
+quantidades, os destinos com o e-mail mascarado (`j***@exemplo.com`) e os
+responsáveis sem e-mail. O terminal também nunca mostra o e-mail completo.
+Se o n8n falhar (fora do ar, timeout, erro HTTP), nenhuma tarefa é marcada e
+a próxima execução tenta de novo.
+
+**Workflow do n8n** (`n8n/workflow_followup.json`):
+
+`Webhook (POST /webhook/followup)` → `Split por responsável` → `Montar
+e-mail` (nó Code que gera o HTML) → `Send an Email`. O e-mail segue a
+identidade da ata: cabeçalho NovaSec IA, tabela das tarefas vencidas com
+prazo, dias de atraso (em vermelho a partir de 7) e link do cartão do Trello
+quando existe, e o rodapé "Enviado automaticamente pelo AgenteHT". Assunto:
+`Tarefas vencidas: N pendências`.
+
+1. **Importe:** no n8n, crie um workflow novo, abra o menu `⋯` e escolha
+   **Import from File...** → `n8n/workflow_followup.json`.
+2. **Credencial SMTP:** no nó **Send an Email**, selecione a mesma
+   credencial SMTP do workflow de atas (o arquivo só guarda a referência,
+   nunca a senha).
+3. **Remetente:** troque o `From Email` do nó (vem como
+   `voce@exemplo.com`) pelo seu. O **destinatário** já vem do AgenteHT
+   (`{{ $json.email }}`): é o e-mail de teste ou, com `--producao`, o do
+   responsável em `config/responsaveis.json`. Não fixe um destinatário no nó.
+4. **Publique** o workflow: só com ele publicado a URL de produção
+   `/webhook/followup` responde. Teste antes com
+   `python src/main.py followup` em modo teste.
+
+O webhook responde assim que recebe os dados, antes de enviar os e-mails:
+"confirmar o recebimento" quer dizer que o n8n recebeu a cobrança, não que o
+e-mail chegou. Erros de SMTP aparecem nas execuções do n8n.
+
+**Agendamento (Windows):** o script `scripts/agendar_followup.ps1` registra a
+tarefa "AgenteHT - Follow-up de tarefas vencidas", de segunda a sexta às 9h,
+usando o Python do `venv` e a pasta do projeto como diretório de trabalho.
+Ele não é executado sozinho; rode-o uma vez no PowerShell:
+
+```powershell
+.\scripts\agendar_followup.ps1              # modo teste, 9h
+.\scripts\agendar_followup.ps1 -Producao    # cobrança real
+.\scripts\agendar_followup.ps1 -Horario 08:30
+Start-ScheduledTask -TaskName "AgenteHT - Follow-up de tarefas vencidas"   # rodar agora
+.\scripts\agendar_followup.ps1 -Remover     # remove o agendamento
+```
+
+Se o PowerShell bloquear o script, rode-o com
+`powershell -ExecutionPolicy Bypass -File .\scripts\agendar_followup.ps1`.
+
 ## Limitações conhecidas
 
 - **Similaridade não é semântica:** a correspondência de tarefas compara
@@ -629,6 +755,12 @@ transação, depois de um backup automático em
 - **Trello é só de ida:** o AgenteHT move os cartões, mas não lê o Trello.
   Mover um cartão à mão no Trello não muda o status da tarefa aqui, e um
   cartão apagado no Trello continua com o id gravado no banco.
+- **Follow-up depende do PC ligado:** o Agendador do Windows só roda com o
+  computador ligado (e o n8n no ar). Se o PC estiver desligado às 9h, a
+  execução acontece quando ele voltar no mesmo dia (`StartWhenAvailable`);
+  se ficar desligado o dia inteiro, aquele dia é pulado. O responsável
+  precisa ter o mesmo nome na ata e em `config/responsaveis.json` (sem
+  diferença de acento ou caixa): "Júlia" e "Júlia Santos" não casam.
 
 - **Microsoft Graph ainda não integrado:** o agente não busca as
   transcrições direto do Teams. A integração via Graph API depende de
@@ -671,6 +803,8 @@ transação, depois de um backup automático em
 - **Fase 5** — Camada de ação: criar tarefas, consultar SharePoint, follow-ups.
   - ✅ Tarefas com status, deduplicação de atas e envio das tarefas ao
     Trello, com o status sincronizado. *(concluída)*
+  - ✅ Follow-up automático das tarefas vencidas por e-mail (n8n +
+    Agendador do Windows). *(concluída)*
 - **Fase 6** — Governança, anonimização de dados sensíveis e documentação.
 
 > Status atual: **Fase 4 em andamento — importação de transcrições do Teams

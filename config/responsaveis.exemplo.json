@@ -1,0 +1,7 @@
+{
+  "_comentario": "Copie para config/responsaveis.json (fora do git) e troque pelos e-mails reais. Nomes são comparados sem acento e sem maiúsculas: 'julia' casa com 'Júlia'.",
+  "Júlia": "julia@exemplo.com",
+  "Marcos": "marcos@exemplo.com",
+  "Camila": "camila@exemplo.com",
+  "João Pedro Santos": "joao.pedro@exemplo.com"
+}

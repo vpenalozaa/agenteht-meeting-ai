@@ -26,6 +26,12 @@ Trello (credenciais e listas no .env):
     python src/main.py trello enviar                  # cria os cartões que faltam
     python src/main.py trello enviar --ata 11         # só as tarefas da ata 11
     python src/main.py samples/reuniao.txt --trello   # envia logo após gerar a ata
+
+Follow-up das tarefas vencidas (e-mail via n8n):
+    python src/main.py followup --simular             # mostra o que seria enviado
+    python src/main.py followup                       # modo teste (FOLLOWUP_EMAIL_TESTE)
+    python src/main.py followup --producao            # cobra os responsáveis
+    python src/main.py followup --simular --hoje 2026-10-01
 """
 
 import argparse
@@ -51,6 +57,7 @@ from database import (
 )
 from datas import data_iso, formatar_br, interpretar_data
 from deduplicacao import RelatorioDeduplicacao, deduplicar
+import followup
 from exportar_html import salvar_html
 from importar_teams import eh_transcricao_teams, importar_transcricao
 from integracao_trello import (
@@ -153,6 +160,7 @@ _TRECHOS_ARGPARSE = {
 COMANDO_TAREFAS = "tarefas"
 COMANDO_DEDUPLICAR = "deduplicar"
 COMANDO_TRELLO = "trello"
+COMANDO_FOLLOWUP = "followup"
 
 # Liga o envio ao Trello depois de gerar cada ata (o mesmo que --trello).
 VAR_ENVIO_AUTOMATICO = "TRELLO_ENVIO_AUTOMATICO"
@@ -203,7 +211,8 @@ def _criar_parser() -> argparse.ArgumentParser:
             f"Para acompanhar as tarefas registradas: "
             f"python src/main.py {COMANDO_TAREFAS} --help. "
             f"Para limpar atas repetidas: python src/main.py {COMANDO_DEDUPLICAR} --help. "
-            f"Para o Trello: python src/main.py {COMANDO_TRELLO} --help"
+            f"Para o Trello: python src/main.py {COMANDO_TRELLO} --help. "
+            f"Para cobrar tarefas vencidas: python src/main.py {COMANDO_FOLLOWUP} --help"
         ),
     )
     # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
@@ -336,6 +345,8 @@ def main() -> int:
         return comando_deduplicar(sys.argv[2:])
     if _eh_comando(sys.argv[1:], COMANDO_TRELLO):
         return comando_trello(sys.argv[2:])
+    if _eh_comando(sys.argv[1:], COMANDO_FOLLOWUP):
+        return comando_followup(sys.argv[2:])
 
     args = _criar_parser().parse_args()
 
@@ -790,6 +801,126 @@ def comando_trello(argumentos: list[str]) -> int:
     except (TarefaError, sqlite3.Error, OSError) as erro:
         print(f"❌  Erro no banco: {erro}", file=sys.stderr)
         return 1
+
+
+# ── Follow-up de tarefas vencidas ─────────────────────────────────────────
+
+
+def _data_iso_argumento(texto: str) -> date:
+    """Tipo do argumento --hoje: só AAAA-MM-DD."""
+    data = data_iso(texto)
+    if data is None:
+        raise argparse.ArgumentTypeError(f"data inválida: '{texto}' (use AAAA-MM-DD)")
+    return data
+
+
+def _criar_parser_followup() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog=f"python src/main.py {COMANDO_FOLLOWUP}",
+        description=(
+            "Cobra por e-mail (via n8n) os responsáveis por tarefas vencidas. Sem "
+            f"--producao, tudo vai para {followup.VAR_EMAIL_TESTE}. Tarefas sem "
+            "prazo_data nunca são cobradas."
+        ),
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    parser._optionals.title = "Opções"
+    parser.add_argument(
+        "--simular",
+        action="store_true",
+        help="só mostra o que seria enviado, sem chamar o n8n nem gravar nada",
+    )
+    parser.add_argument(
+        "--producao",
+        action="store_true",
+        help="envia para os responsáveis de verdade (sem isso, só modo teste)",
+    )
+    parser.add_argument(
+        "--hoje",
+        type=_data_iso_argumento,
+        metavar="AAAA-MM-DD",
+        help="data usada como hoje, para testar (padrão: a data de hoje)",
+    )
+    parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
+    return parser
+
+
+_NOME_MODO = {
+    followup.MODO_TESTE: "TESTE (tudo vai para o e-mail de teste)",
+    followup.MODO_PRODUCAO: "PRODUÇÃO (cada responsável recebe o seu)",
+    None: f"indefinido (defina {followup.VAR_EMAIL_TESTE} ou use --producao)",
+}
+
+
+def imprimir_relatorio_followup(relatorio: followup.RelatorioFollowup) -> None:
+    """Resumo no terminal; e-mails sempre mascarados."""
+    plano = relatorio.plano
+    situacao = "simulação (nada foi enviado nem gravado)" if relatorio.simulado else "envio"
+    _titulo(f"📬  FOLLOW-UP DE TAREFAS VENCIDAS — {situacao}")
+    print(f"Hoje: {formatar_br(plano.hoje)}    Modo: {_NOME_MODO[plano.modo]}")
+    print()
+    if not plano.grupos:
+        print("Nenhuma cobrança a enviar.")
+    for grupo in plano.grupos:
+        destino = followup.mascarar_email(plano.destino(grupo))
+        real = (
+            f" (real: {followup.mascarar_email(grupo.email_real)})"
+            if plano.modo == followup.MODO_TESTE
+            else ""
+        )
+        print(f"👤 {grupo.responsavel} → {destino}{real} — {len(grupo.itens)} tarefa(s)")
+        for item in grupo.itens:
+            tarefa = item.tarefa
+            print(
+                f"    #{tarefa.id}  {tarefa.descricao}  "
+                f"(prazo {formatar_br(data_iso(tarefa.prazo_data))}, "
+                f"{item.dias_atraso} dia(s) de atraso)"
+            )
+    if plano.sem_email:
+        print()
+        print("⚠️  Sem e-mail em config/responsaveis.json (não serão cobrados):")
+        for nome, total in plano.sem_email.items():
+            print(f"    • {nome}: {total} tarefa(s)")
+    if plano.cobradas_recentemente:
+        print()
+        print(
+            f"⏸️  {plano.cobradas_recentemente} tarefa(s) já cobradas há menos de "
+            f"{followup.VAR_INTERVALO} dias ficaram de fora."
+        )
+    print()
+    if relatorio.erro:
+        print(
+            f"❌  Não foi possível enviar ao n8n: {relatorio.erro}. "
+            "Nenhuma tarefa foi marcada como cobrada.",
+            file=sys.stderr,
+        )
+    elif relatorio.enviado:
+        print(f"📨  n8n recebeu {len(plano.grupos)} cobrança(s).")
+        if relatorio.marcadas:
+            print(f"✔️  {relatorio.marcadas} tarefa(s) marcadas como cobradas.")
+        elif plano.modo == followup.MODO_TESTE:
+            print("ℹ️  Modo teste: as tarefas não foram marcadas como cobradas.")
+    elif relatorio.simulado and plano.grupos:
+        print(f"Para enviar: python src/main.py {COMANDO_FOLLOWUP}")
+    print()
+
+
+def comando_followup(argumentos: list[str]) -> int:
+    """`python src/main.py followup [--simular] [--producao] [--hoje AAAA-MM-DD]`."""
+    args = _criar_parser_followup().parse_args(argumentos)
+    try:
+        relatorio = followup.executar(
+            hoje=args.hoje or _hoje(), producao=args.producao, simular=args.simular
+        )
+    except followup.FollowupError as erro:
+        print(f"❌  {erro}", file=sys.stderr)
+        return 2
+    except (TarefaError, sqlite3.Error, OSError) as erro:
+        print(f"❌  Erro no banco: {erro}", file=sys.stderr)
+        return 1
+    imprimir_relatorio_followup(relatorio)
+    return 1 if relatorio.erro else 0
 
 
 if __name__ == "__main__":
