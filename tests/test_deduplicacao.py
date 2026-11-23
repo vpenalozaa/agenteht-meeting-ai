@@ -167,7 +167,9 @@ def test_chave_ignora_acentos_caixa_e_espacos(banco):
     [tarefa] = listar_tarefas()
     assert tarefa.id == original
     assert tarefa.status is StatusTarefa.EM_ANDAMENTO
-    assert tarefa.descricao == "REVISAR   o Rollback"
+    # Desde a etapa 2.6 a descrição original fica (o cartão do Trello não
+    # muda de texto sozinho); antes, o texto da reanálise a substituía.
+    assert tarefa.descricao == "Revisar o rollback"
 
 
 def test_mesmo_texto_com_outro_responsavel_e_outra_tarefa(banco):

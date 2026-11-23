@@ -67,6 +67,20 @@ flowchart LR
   que já existiam mantêm id, status e vínculos externos. O comando
   `deduplicar` limpa as repetições antigas, simulando por padrão. Veja
   [Deduplicação](#deduplicação).
+- **Tarefas casadas por similaridade, não por texto exato:** ao reanalisar,
+  o modelo reescreve as frases ("Finalizar o script de migração... e subir
+  para homologação" vira "Finalizar e subir o script de migração... para
+  homologação"), e o texto exato tratava cada paráfrase como tarefa nova,
+  duplicando tarefas que já tinham status e cartão. Agora cada tarefa da
+  análise é casada com a mais parecida já gravada na mesma ata (mesmo
+  responsável + nota de similaridade acima de 0,70), 1 para 1. A
+  existente fica inteira (inclusive a descrição, para o cartão não mudar de
+  texto sozinho) e só ganha o prazo ou o responsável que faltavam. A medida
+  é da biblioteca padrão (`difflib` + sobreposição de palavras sem
+  stopwords): simples, rápida, sem custo de API e **determinística** (o mesmo
+  texto dá sempre o mesmo resultado, fácil de testar). O preço é não ser
+  **semântica**: sinônimos sem palavras em comum ("Avisar" vs. "Informar")
+  não casam. Veja [Similaridade de tarefas](#similaridade-de-tarefas).
 - **Tarefas no Trello:** cada tarefa vira um cartão na lista do seu status, e
   mudar o status pela CLI move o cartão (cancelada arquiva). O envio é
   idempotente (o id do cartão fica no banco) e o Trello só acompanha: uma
@@ -432,33 +446,44 @@ id inexistente terminam com erro e código 2, sem alterar nada.
 de maiúsculas e com espaços colapsados, guardado em `hash_transcricao`.
 
 **Ao analisar de novo** uma transcrição que já está no banco, a ata
-existente é atualizada (mesmo id) em vez de criar outra. As tarefas são
-comparadas pela descrição + responsável, sem acentos, caixa ou espaços
-extras:
+existente é atualizada (mesmo id) em vez de criar outra. Cada tarefa da
+análise é casada com a tarefa já gravada mais parecida da mesma ata (veja
+[Similaridade de tarefas](#similaridade-de-tarefas)):
 
 | Situação na reanálise | O que acontece |
 | --- | --- |
-| Tarefa que já existia | Mantém id, status, `concluida_em` e vínculos externos; texto e prazo são atualizados |
+| Tarefa que já existia (igual ou parecida) | Mantém id, status, `concluida_em`, vínculos externos e a descrição original; só ganha responsável, prazo e `prazo_data` que estavam vazios (nunca sobrescreve) |
 | Tarefa nova | Entra como `pendente` |
 | Tarefa que sumiu, pendente e sem vínculo | É removida |
 | Tarefa que sumiu, com outro status ou vínculo | Fica |
 
 "Vínculo externo" é qualquer coluna que uma integração criar em `tarefas`
-(ex: `trello_card_id`). Ata e tarefas são gravadas numa única transação.
+(ex: `trello_card_id`). Ata e tarefas são gravadas numa única transação. Se
+uma tarefa com cartão ganhar `prazo_data`, a data de entrega do cartão é
+atualizada no Trello depois da gravação; uma falha lá só gera aviso.
 
-**Atas repetidas antigas** são limpas com `python src/main.py deduplicar`:
+**Repetições antigas** (atas e tarefas) são limpas com
+`python src/main.py deduplicar`:
 
-- Sem `--aplicar`, só simula: mostra as reuniões repetidas, qual ata fica e
-  as contagens antes/depois, sem alterar o banco.
+- Sem `--aplicar`, só simula: mostra as reuniões repetidas, qual ata fica,
+  os pares de tarefas parecidas e as contagens antes/depois, sem alterar o
+  banco.
 - Com `--aplicar`, primeiro salva um backup em
   `data/backups/agenteht_AAAAMMDD_HHMMSS.db` e depois aplica tudo numa
   transação.
-- Fica a ata mais recente de cada reunião. Tarefas equivalentes viram uma
-  só, com o status mais avançado (`pendente` < `em_andamento` < `cancelada`
-  < `concluida`) e os vínculos externos que faltarem. Tarefas sem
-  equivalente que já foram acompanhadas (status diferente de pendente ou com
-  vínculo) são movidas para a ata mantida; as pendentes sem vínculo são
-  descartadas.
+- Fica a ata mais recente de cada reunião. Tarefas equivalentes (mesmo
+  critério de similaridade) viram uma só, com o status mais avançado
+  (`pendente` < `em_andamento` < `cancelada` < `concluida`), os vínculos
+  externos e os dados (responsável, prazo, `prazo_data`) que faltarem.
+  Tarefas sem equivalente que já foram acompanhadas (status diferente de
+  pendente ou com vínculo) são movidas para a ata mantida; as pendentes sem
+  vínculo são descartadas.
+- Dentro de cada ata, tarefas parecidas (paráfrases de reanálises
+  anteriores) viram uma só. Fica a com mais vínculos; empate, a de status
+  mais avançado; empate, a mais antiga. Duas parecidas que têm cada uma o
+  seu cartão não são unificadas: aparecem como conflito para resolver à
+  mão. Depois de aplicar, o vencimento dos cartões que ganharam `prazo_data`
+  é atualizado no Trello.
 
 **Atas antigas** recebem o hash na primeira execução, a partir do arquivo da
 transcrição (`samples/<nome>.txt` ou `transcricoes/<nome>.txt`). Se o
@@ -471,6 +496,39 @@ Para restaurar o backup, feche o agente e copie o arquivo de
 Bancos criados antes desta versão ganham a tabela na primeira execução,
 populada a partir do JSON das atas já salvas (todas como `pendente`). Rodar
 de novo não duplica: só entram atas que ainda não têm tarefas na tabela.
+
+### Similaridade de tarefas
+
+Duas descrições são a mesma tarefa quando:
+
+1. **O responsável é o mesmo**, sem diferença de acentos e caixa (duas
+   tarefas sem responsável contam como iguais). Se só uma das duas tem
+   responsável, a nota precisa ser alta (≥ 0,85). Responsáveis diferentes
+   nunca casam.
+2. **A nota de similaridade passa do limiar** (0,70 por padrão, ou
+   `AGENTEHT_LIMIAR_SIMILARIDADE` no `.env`, entre 0 e 1).
+
+A nota é a média de três medidas sobre as palavras significativas (sem
+acentos, caixa, pontuação e stopwords em português como "o", "de", "para"):
+
+| Medida | O que capta |
+| --- | --- |
+| `difflib.SequenceMatcher` | Parecença do texto, na ordem |
+| Dice (comuns ÷ total das duas) | Palavras em comum, penalizando texto a mais |
+| Contenção (comuns ÷ a menor) | Versão curta contida na longa ("Verificar o timeout do gateway em produção") |
+
+Textos iguais depois da normalização valem 1. O pareamento é 1 para 1: dos
+pares que passam no limiar, o de nota maior é escolhido primeiro, e nenhuma
+tarefa é usada duas vezes.
+
+Medido no banco real, as paráfrases ficaram entre 0,82 e 0,97, e tarefas
+diferentes (inclusive do mesmo responsável) abaixo de 0,64:
+
+| Tarefa gravada | Reanálise | Nota |
+| --- | --- | --- |
+| Finalizar o script de migração dos usuários antigos e subir para homologação | Finalizar e subir o script de migração dos usuários antigos para homologação | 0,97 |
+| Montar um teste de carga com massa sintética para simular o volume da migração | Montar teste de carga com massa sintética para simular a migração de usuários | 0,87 |
+| Verificar o timeout do gateway em produção antes de fechar o desenho da exportação | Verificar o timeout do gateway em produção | 0,82 |
 
 ## Integração com o Trello
 
@@ -557,10 +615,14 @@ transação, depois de um backup automático em
 
 ## Limitações conhecidas
 
-- **Reanálise reescreve tarefas:** o modelo costuma descrever a mesma tarefa
-  com outras palavras a cada análise ("Finalizar o script..." vs. "Terminar
-  o script..."). Como a comparação é por texto normalizado, uma tarefa
-  reescrita conta como nova; a antiga só fica se já tiver sido acompanhada.
+- **Similaridade não é semântica:** a correspondência de tarefas compara
+  palavras, não significado. Paráfrases com palavras em comum são
+  reconhecidas; sinônimos sem palavras em comum ("Avisar se o teste deu
+  certo" vs. "Informar se o teste funcionou") não, e a tarefa reescrita
+  entra como nova. No sentido oposto, duas tarefas diferentes com quase as
+  mesmas palavras e o mesmo responsável podem ser unificadas; nesse caso,
+  aumente `AGENTEHT_LIMIAR_SIMILARIDADE`. Rode `deduplicar` sem `--aplicar`
+  para conferir os pares antes.
 - **Mesma reunião em formatos diferentes:** o `.vtt` e o `.docx` de uma
   mesma reunião do Teams geram textos diferentes, então não são
   reconhecidos como a mesma reunião.
