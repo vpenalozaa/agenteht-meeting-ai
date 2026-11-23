@@ -1,0 +1,170 @@
+"""Liga as tarefas do banco aos cartões do Trello.
+
+- `enviar_tarefas`: cria um cartão para cada tarefa sem `trello_card_id` e
+  não cancelada, na lista do status dela, e grava o id logo depois de criar.
+  Rodar de novo não duplica: quem já tem cartão não entra, e duas tarefas da
+  mesma ata com a mesma chave (descrição + responsável normalizados) nunca
+  viram dois cartões.
+- `sincronizar_status`: depois de mudar o status no AgenteHT, move o cartão
+  (ou arquiva, se cancelada). Uma falha aqui só gera aviso: o status local já
+  foi gravado e não é desfeito.
+
+Erros vão para o log `agenteht.trello` e para data/trello.log, sempre sem a
+chave e o token (as mensagens vêm prontas de trello.py).
+"""
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime
+
+import database
+import trello
+from database import TarefaRegistrada, chave_tarefa
+from models import StatusTarefa
+
+log = logging.getLogger("agenteht.trello")
+
+
+def registrar_erro(mensagem: str) -> None:
+    """Loga e anexa a data/trello.log; uma falha ao gravar o arquivo é ignorada."""
+    log.warning(mensagem)
+    arquivo = database.DB_PATH.parent / "trello.log"
+    try:
+        arquivo.parent.mkdir(parents=True, exist_ok=True)
+        with arquivo.open("a", encoding="utf-8") as saida:
+            saida.write(f"{datetime.now().isoformat(timespec='seconds')}  {mensagem}\n")
+    except OSError:
+        pass
+
+
+# ── Envio ─────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ItemEnvio:
+    tarefa: TarefaRegistrada
+    lista: str  # nome da lista de destino ("A fazer", ...)
+    url: str | None = None
+
+
+@dataclass
+class RelatorioEnvio:
+    simulado: bool
+    criados: list[ItemEnvio] = field(default_factory=list)  # ou "seriam criados"
+    repetidas: list[TarefaRegistrada] = field(default_factory=list)
+    ja_tinham_cartao: list[TarefaRegistrada] = field(default_factory=list)
+    listas_faltando: list[str] = field(default_factory=list)  # variáveis do .env
+    erros: list[str] = field(default_factory=list)
+    interrompido: bool = False
+
+
+def _lista_de_destino(status: StatusTarefa) -> str:
+    return trello.NOME_LISTA[StatusTarefa(status)]
+
+
+def enviar_tarefas(ata_id: int | None = None, simular: bool = False) -> RelatorioEnvio:
+    """Cria no Trello os cartões das tarefas que ainda não têm.
+
+    Com `simular`, não carrega credenciais nem chama a API: só diz o que
+    seria criado. Erros de configuração (credenciais ou listas faltando)
+    levantam ConfiguracaoTrelloError antes de qualquer chamada. Erros da API
+    ficam no relatório; os que tornam inútil continuar (credencial, rede,
+    limite, lista inexistente) interrompem o envio. Os cartões já criados
+    continuam gravados.
+    """
+    relatorio = RelatorioEnvio(simulado=simular)
+    candidatas = database.tarefas_sem_cartao(ata_id)
+
+    # Segurança contra duplicatas: nada que repita (ata, chave) de uma tarefa
+    # que já tem cartão ou que já vai ser enviada nesta rodada.
+    vistas = database.chaves_com_cartao()
+    a_enviar: list[TarefaRegistrada] = []
+    for tarefa in candidatas:
+        chave = (tarefa.ata_id, chave_tarefa(tarefa.descricao, tarefa.responsavel))
+        if chave in vistas:
+            relatorio.repetidas.append(tarefa)
+            continue
+        vistas.add(chave)
+        a_enviar.append(tarefa)
+
+    config = trello.carregar_config(exigir_credenciais=not simular)
+    necessarias = {t.status for t in a_enviar}
+    relatorio.listas_faltando = [
+        trello.VAR_LISTA[status]
+        for status in trello.VAR_LISTA
+        if status in necessarias and not config.lista_do_status(status)
+    ]
+
+    if simular:
+        relatorio.criados = [ItemEnvio(t, _lista_de_destino(t.status)) for t in a_enviar]
+        return relatorio
+    if relatorio.listas_faltando:
+        raise trello.ConfiguracaoTrelloError(
+            f"Configure {', '.join(relatorio.listas_faltando)} no .env com o id da lista "
+            "do Trello (use: python src/main.py trello quadros)."
+        )
+
+    for tarefa in a_enviar:
+        # Confere de novo logo antes de criar: outra execução pode ter enviado.
+        atual = database.buscar_tarefa(tarefa.id)
+        if atual.trello_card_id or atual.status is StatusTarefa.CANCELADA:
+            relatorio.ja_tinham_cartao.append(atual)
+            continue
+        try:
+            cartao = trello.criar_cartao(atual, config=config)
+        except trello.TrelloError as erro:
+            mensagem = f"Tarefa #{atual.id}: {erro}"
+            relatorio.erros.append(mensagem)
+            registrar_erro(mensagem)
+            if erro.interromper:
+                relatorio.interrompido = True
+                break
+            continue
+        if database.registrar_cartao(atual.id, cartao.id, cartao.url):
+            relatorio.criados.append(ItemEnvio(atual, _lista_de_destino(atual.status), cartao.url))
+        else:
+            # Outra execução gravou um cartão no meio do caminho: desfaz o nosso.
+            relatorio.ja_tinham_cartao.append(atual)
+            try:
+                trello.arquivar_cartao(cartao.id, config=config)
+            except trello.TrelloError as erro:
+                registrar_erro(
+                    f"Tarefa #{atual.id}: cartão repetido {cartao.id} não foi arquivado: {erro}"
+                )
+    return relatorio
+
+
+# ── Sincronização de status ───────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ResultadoSincronizacao:
+    feito: bool
+    mensagem: str
+
+
+def sincronizar_status(tarefa: TarefaRegistrada) -> ResultadoSincronizacao | None:
+    """Leva o status atual da tarefa para o cartão dela.
+
+    Devolve None quando a tarefa não tem cartão (nada a fazer). Nunca levanta
+    erro do Trello: devolve `feito=False` com a mensagem, já registrada no log.
+    """
+    if not tarefa.trello_card_id:
+        return None
+    status = StatusTarefa(tarefa.status)
+    try:
+        config = trello.carregar_config()
+        if status is StatusTarefa.CANCELADA:
+            trello.arquivar_cartao(tarefa.trello_card_id, config=config)
+            return ResultadoSincronizacao(True, "cartão arquivado no Trello")
+        lista_id = config.lista_do_status(status)
+        if not lista_id:
+            raise trello.ConfiguracaoTrelloError(
+                f"Configure {trello.VAR_LISTA[status]} no .env para mover o cartão."
+            )
+        trello.mover_cartao(tarefa.trello_card_id, lista_id, config=config)
+        return ResultadoSincronizacao(True, f"cartão movido para \"{_lista_de_destino(status)}\"")
+    except trello.TrelloError as erro:
+        mensagem = f"Tarefa #{tarefa.id}: o status mudou aqui, mas o cartão não foi atualizado: {erro}"
+        registrar_erro(mensagem)
+        return ResultadoSincronizacao(False, mensagem)

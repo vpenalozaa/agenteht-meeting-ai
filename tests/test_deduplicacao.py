@@ -68,10 +68,16 @@ def _id_da_tarefa(descricao: str) -> int:
 
 
 def _adicionar_coluna_externa(banco) -> None:
-    """Simula a integração da etapa 3 criando uma coluna própria em `tarefas`."""
+    """Garante a coluna de vínculo externo em `tarefas`.
+
+    Antes da etapa 3 a coluna era criada aqui para simular a integração;
+    agora ela já vem da migração do Trello, e só é criada se faltar.
+    """
     database.inicializar_banco()
     with sqlite3.connect(banco) as conexao:
-        conexao.execute("ALTER TABLE tarefas ADD COLUMN trello_card_id TEXT")
+        colunas = {linha[1] for linha in conexao.execute("PRAGMA table_info(tarefas)")}
+        if "trello_card_id" not in colunas:
+            conexao.execute("ALTER TABLE tarefas ADD COLUMN trello_card_id TEXT")
 
 
 def _vincular(banco, tarefa_id: int, card: str) -> None:
