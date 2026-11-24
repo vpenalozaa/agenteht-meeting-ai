@@ -118,12 +118,17 @@ class ResultadoRejeicao:
     avisos: list[str] = field(default_factory=list)  # falhas no Trello (já no log)
 
 
-def rejeitar(ata_id: int, motivo: str, por: str | None = None) -> ResultadoRejeicao:
+def rejeitar(
+    ata_id: int, motivo: str, por: str | None = None, sincronizar=None
+) -> ResultadoRejeicao:
     """Rejeita a ata, cancela as tarefas em aberto e arquiva os cartões delas.
 
     O banco é gravado primeiro, numa transação; o Trello vem depois e uma
-    falha lá não desfaz a rejeição (fica nos avisos e no log).
+    falha lá não desfaz a rejeição (fica nos avisos e no log). `sincronizar`
+    troca a função que leva o status ao Trello (o modo demonstração passa uma
+    simulação); o padrão é `integracao_trello.sincronizar_status`.
     """
+    sincronizar = sincronizar or sincronizar_status
     por = (por or "").strip() or revisor_padrao()
     registro, anterior, canceladas = database.rejeitar_ata(ata_id, motivo, por)
     resultado = ResultadoRejeicao(ata=registro, status_anterior=anterior)
@@ -143,7 +148,7 @@ def rejeitar(ata_id: int, motivo: str, por: str | None = None) -> ResultadoRejei
             tarefa = database.buscar_tarefa(tarefa_id)
         except database.TarefaError:
             continue
-        sincronizacao = sincronizar_status(tarefa)  # nunca levanta erro do Trello
+        sincronizacao = sincronizar(tarefa)  # nunca levanta erro do Trello
         if sincronizacao is None:
             continue
         if sincronizacao.feito:

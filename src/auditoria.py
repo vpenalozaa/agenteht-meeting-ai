@@ -144,7 +144,7 @@ def mascarar_email(email: str) -> str:
     return _EMAIL.sub(lambda m: f"{m.group(1)}***@{m.group(2)}", email)
 
 
-def _limpar_texto(texto: str) -> str:
+def _limpar_texto(texto: str, limite: int | None = MAX_TEXTO) -> str:
     for nome in VARIAVEIS_SECRETAS:
         valor = os.environ.get(nome, "").strip()
         if len(valor) >= 8 and valor in texto:
@@ -154,9 +154,15 @@ def _limpar_texto(texto: str) -> str:
             lambda m: (m.group(1) if m.lastindex else "") + REMOVIDO, texto
         )
     texto = mascarar_email(texto)
-    if len(texto) > MAX_TEXTO:
-        texto = texto[: MAX_TEXTO - 1] + "…"
+    if limite is not None and len(texto) > limite:
+        texto = texto[: limite - 1] + "…"
     return texto
+
+
+def limpar_mensagem(texto: str) -> str:
+    """Mensagem para mostrar na tela: mesma limpeza de `sanitizar` (e-mails
+    mascarados, chaves e tokens removidos), mas sem cortar o texto."""
+    return _limpar_texto(str(texto), limite=None)
 
 
 def sanitizar(valor, chave: str | None = None):

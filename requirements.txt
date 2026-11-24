@@ -6,3 +6,4 @@ google-genai
 imageio-ffmpeg
 python-docx
 pytest
+streamlit
