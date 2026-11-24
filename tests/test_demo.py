@@ -2,6 +2,7 @@
 externas e os comandos `demo` e `interface` da CLI."""
 
 import json
+import re
 import sqlite3
 import sys
 from contextlib import closing
@@ -258,8 +259,12 @@ def test_auditoria_da_demo_nao_tem_conteudo(banco_demo):
     with closing(sqlite3.connect(banco_demo)) as conexao:
         bruto = " ".join(r[0] for r in conexao.execute("SELECT detalhes FROM auditoria"))
         assert auditoria.verificar_conexao(conexao).integra
-    for trecho in ("Implementar a tela", "Cliente Fictício Alfa", "@exemplo.com"):
+    for trecho in ("Implementar a tela", "Cliente Fictício Alfa"):
         assert trecho not in bruto
+    # E-mails só mascarados ("m***@exemplo.com"), nunca completos (etapa 6c:
+    # os destinatários da demo entram mascarados na auditoria).
+    assert "***@exemplo.com" in bruto
+    assert not re.search(r"[\w.+-]{2,}@exemplo\.com", bruto.replace("***@", "@@@"))
 
 
 def test_banco_em_uso_da_mensagem_clara(banco_demo, monkeypatch):

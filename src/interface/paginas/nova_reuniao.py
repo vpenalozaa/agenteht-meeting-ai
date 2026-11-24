@@ -5,6 +5,8 @@ from pathlib import Path
 import streamlit as st
 
 import anonimizacao
+import destinatarios
+import revisao
 import servicos
 from interface import comum, tema
 
@@ -23,6 +25,7 @@ def render() -> None:
             icon="🧪",
         )
         st.file_uploader("Arquivo da reunião", type=FORMATOS, disabled=True)
+        st.text_area("Enviar a ata para", disabled=True)
         st.button("Analisar", disabled=True, type="primary")
         return
 
@@ -50,6 +53,7 @@ def render() -> None:
                 help="E-mails, telefones, CPFs, CNPJs, nomes dos participantes e termos sensíveis "
                      "viram marcadores.",
             )
+    envio = _opcoes_de_envio()
     if arquivo is None:
         comum.vazio("Nenhum arquivo enviado", "Arraste a transcrição ou a gravação para o campo acima.", "📤")
     elif Path(arquivo.name).suffix.lower() in MIDIA:
@@ -59,12 +63,17 @@ def render() -> None:
             icon="🎧",
         )
 
-    if not st.button("Analisar", disabled=arquivo is None, type="primary"):
+    if not st.button("Analisar", disabled=arquivo is None or not envio["pronto"], type="primary"):
         return
     with st.status("Analisando a reunião…", expanded=True) as progresso:
         try:
             progresso.write("Lendo o arquivo e enviando ao Gemini…")
-            resultado = servicos.analisar_arquivo(arquivo.name, arquivo.getvalue(), data, anonimizar)
+            resultado = servicos.analisar_arquivo(
+                arquivo.name, arquivo.getvalue(), data, anonimizar,
+                destinatarios=envio["emails"], aprovar_e_enviar=envio["automatico"],
+                producao=envio["producao"], confirmar_total=envio["confirmar_total"],
+                por=revisao.revisor_padrao(),
+            )
         except servicos.ServicoError as erro:
             progresso.update(label="A análise não foi concluída", state="error")
             comum.mostrar_erro(erro)
@@ -83,4 +92,53 @@ def render() -> None:
         )
     else:
         st.success(f"Ata #{resultado.ata_id} salva ({resultado.status_revisao}).", icon="✅")
+    if resultado.destinatarios:
+        st.caption(f"📧 {len(resultado.destinatarios)} destinatário(s) gravado(s) na ata.")
+    if resultado.aprovacao is not None:
+        st.warning("Ata aprovada automaticamente, sem conferência humana (registrado na auditoria).",
+                   icon="⚡")
+        for efeito in (resultado.aprovacao.html, resultado.aprovacao.email):
+            if efeito.simulado:
+                st.info(efeito.mensagem, icon="ℹ️")
+            elif efeito.ok:
+                st.success(efeito.mensagem, icon="✅")
+            else:
+                st.warning(efeito.mensagem, icon="⚠️")
     comum.mostrar_ata(resultado.ata)
+
+
+def _opcoes_de_envio() -> dict:
+    """Destinatários e opções de envio; "pronto" diz se dá para analisar."""
+    with st.container(border=True):
+        texto = st.text_area(
+            "Enviar a ata para",
+            placeholder="ana@empresa.com, bruno@empresa.com",
+            help=f"E-mails separados por vírgula, ponto e vírgula ou quebra de linha (até "
+                 f"{destinatarios.MAX_DESTINATARIOS}). O e-mail só sai depois da aprovação.",
+        )
+        leitura = destinatarios.ler(texto)
+        total = len(leitura.validos)
+        repetidos = f" ({leitura.duplicados} repetido(s) ignorado(s))" if leitura.duplicados else ""
+        st.caption(f"📧 {total} destinatário(s) válido(s) reconhecido(s){repetidos}.")
+        if (erro := leitura.erro()) is not None:
+            st.error(erro, icon="✍️")
+        automatico = st.checkbox(
+            "Aprovar e enviar automaticamente (pula a revisão)", value=False,
+            help="Desligado por padrão: a ata nasce rascunho e só sai depois da aprovação.",
+        )
+        producao = confirmado = False
+        if automatico:
+            st.warning("A ata será aprovada e enviada **sem conferência humana**. Isso fica "
+                       "registrado na auditoria.", icon="⚡")
+            producao = st.checkbox(
+                "Enviar aos destinatários reais", value=False,
+                help="Desmarcado, vale o modo teste: tudo vai para o endereço de teste do .env.",
+            )
+            if producao:
+                confirmado = st.checkbox(f"Confirmo: {total} pessoa(s) vão receber a ata",
+                                         value=False, disabled=total == 0)
+    pronto = leitura.ok and (not producao or (confirmado and total > 0))
+    return {
+        "emails": leitura.validos, "automatico": automatico, "producao": producao,
+        "confirmar_total": total if confirmado else None, "pronto": pronto,
+    }

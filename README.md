@@ -259,7 +259,9 @@ copy .env.example .env
 
    Depois de salvar o HTML, o agente avisa o **n8n** por webhook para o
    e-mail com a ata ser enviado sozinho; veja [Automação com
-   n8n](#automação-com-n8n). Se o n8n não estiver rodando, aparece só um
+   n8n](#automação-com-n8n). Quem recebe é digitado por reunião com
+   `--para ana@exemplo.com,bruno@exemplo.com` (veja [Destinatários da
+   ata](#destinatários-da-ata)). Se o n8n não estiver rodando, aparece só um
    aviso no terminal: a ata continua salva e o programa termina normalmente.
 
 4. **Ou passe a gravação da reunião** no lugar do `.txt`: o agente
@@ -440,9 +442,18 @@ análise, histórico no banco, `--html` e aviso ao n8n.
 
 ## Automação com n8n
 
-Com a opção `--html`, o agente salva a ata em `output/` e faz um `POST` para
-o webhook do n8n com `{"arquivo": "<nome do arquivo>.html"}`. O workflow lê
-esse arquivo da pasta `/files` e envia o conteúdo por e-mail.
+Com a opção `--html` (ou na aprovação), o agente salva a ata em `output/` e
+faz um `POST` para o webhook do n8n com:
+
+```json
+{"arquivo": "ata_....html", "assunto": "Ata de Reunião — ...",
+ "destinatarios": ["ana@exemplo.com", "bruno@exemplo.com"], "modo": "teste"}
+```
+
+O workflow lê o arquivo da pasta `/files` e envia **um e-mail por
+destinatário** (nó *Split Out*), para ninguém ver o endereço dos outros.
+Quem entra em `destinatarios` é decidido pelo agente, não pelo workflow:
+veja [Destinatários da ata](#destinatários-da-ata).
 
 1. **Suba o n8n** com Docker, em segundo plano, com reinício automático e a
    pasta `output/` do projeto montada em `/files`:
@@ -462,8 +473,9 @@ esse arquivo da pasta `/files` e envia o conteúdo por e-mail.
    credencial, não a senha. No nó **Send an Email**, crie uma credencial
    SMTP do Gmail (host `smtp.gmail.com`, porta `465`, SSL/TLS) usando o seu
    endereço e uma [senha de app](https://myaccount.google.com/apppasswords),
-   não a senha normal da conta. Troque também o remetente e o destinatário
-   do nó, que vêm como `voce@exemplo.com`, pelos seus.
+   não a senha normal da conta. Troque também o remetente do nó, que vem
+   como `voce@exemplo.com`, pelo seu. O destinatário não é mais fixo: vem
+   de cada item do *Split Out*.
 
 4. **Publique o workflow**: a URL de produção (`/webhook/nova-ata`) só
    responde com o workflow publicado. Sem isso, existe apenas a URL de teste
@@ -479,6 +491,76 @@ esse arquivo da pasta `/files` e envia o conteúdo por e-mail.
 
    O padrão usa `127.0.0.1` porque, no Windows, `localhost` pode demorar a
    resolver e estourar o timeout de 15 segundos.
+
+### Substituir o workflow antigo
+
+O workflow anterior mandava sempre para um destinatário fixo e ignorava a
+lista. O novo usa o **mesmo caminho** (`/webhook/nova-ata`), então os dois não
+podem estar publicados ao mesmo tempo:
+
+1. No n8n, abra o workflow antigo (**agente ht**) e **despublique** (desative)
+   antes de qualquer outra coisa. Anote o endereço que estava no campo
+   *To Email* do nó **Send an Email**, se quiser mantê-lo como destinatário
+   padrão (`AGENTEHT_EMAIL_PADRAO`, abaixo).
+2. Importe `n8n/workflow_envio_ata.json` (**Import from File...**) como um
+   workflow novo.
+3. No nó **Send an Email**, selecione a mesma credencial SMTP e ajuste o
+   remetente.
+4. **Publique** o novo workflow. Se o n8n reclamar que o caminho já está em
+   uso, o antigo ainda está publicado.
+5. Teste com uma ata em modo teste (padrão) antes de usar `--producao`.
+   Depois de conferir, arquive ou apague o workflow antigo.
+
+### Destinatários da ata
+
+Cada ata guarda a sua lista de e-mails (`reunioes.destinatarios`, JSON). Ela
+é digitada por reunião:
+
+- **CLI:** `python src/main.py reuniao.txt --html --para "ana@exemplo.com; bruno@exemplo.com"`;
+  num rascunho, `atas destinatarios ID --para ...` troca a lista;
+- **Interface:** campo **Enviar a ata para** na página Nova reunião (mostra
+  quantos e-mails válidos foram reconhecidos) e edição na página Atas,
+  enquanto a ata é rascunho.
+
+Regras (`src/destinatarios.py`): vírgula, ponto e vírgula ou quebra de linha
+separam os e-mails; tudo vira minúsculas; repetidos são ignorados; no máximo
+20 por ata; qualquer e-mail inválido recusa a lista inteira com mensagem
+clara (e a análise nem chega a chamar o Gemini). Atas antigas ficaram com a
+lista vazia (migração com backup automático).
+
+**Para quem o e-mail vai** (como no follow-up, o padrão é o modo teste):
+
+| Situação | Quem recebe |
+| --- | --- |
+| `AGENTEHT_EMAIL_TESTE` definido (ou, na falta dele, `FOLLOWUP_EMAIL_TESTE`) | Só o endereço de teste. O assunto começa com `[TESTE]` e lista os destinatários reais **mascarados** |
+| `--producao` (CLI) ou **Enviar aos destinatários reais** + confirmação (interface) | Cada destinatário da ata recebe o seu e-mail |
+| Ata sem destinatários, modo teste, com `AGENTEHT_EMAIL_PADRAO` | O endereço de teste, com o destinatário padrão antigo como "real" no assunto (compatibilidade com o workflow de destinatário fixo) |
+| Ata sem destinatários e sem `AGENTEHT_EMAIL_PADRAO` | Ninguém: nada é enviado e a mensagem explica por quê |
+| Sem endereço de teste e sem a opção de produção | Ninguém: a mensagem pede o endereço de teste ou a opção de produção |
+| Modo demonstração | Ninguém: a tela mostra o resultado simulado |
+
+```
+AGENTEHT_EMAIL_TESTE=seu.email@exemplo.com     # modo teste
+AGENTEHT_EMAIL_PADRAO=voce@exemplo.com         # opcional: o destinatário fixo do workflow antigo
+```
+
+O destinatário padrão antigo **nunca** vale em produção. Na interface, a
+produção pede uma segunda caixa ("Confirmo: N pessoa(s) vão receber a ata");
+se a lista mudar e o número não bater, o envio é recusado.
+
+**Aprovar e enviar automaticamente (pula a revisão):** opção da página Nova
+reunião, **desligada por padrão**. Marcada, a ata é aprovada assim que é
+gerada, sem conferência humana, com `revisada_por` = "automático, sem revisão
+humana (pedido por NOME)" e o evento `ata_aprovada` com `pula_revisao` na
+auditoria. O e-mail segue as mesmas regras acima.
+
+**Reenviar:** `atas reenviar ID [--producao]` ou o botão **Reenviar e-mail**
+de uma ata aprovada. Gera o HTML de novo e segue as mesmas regras do envio
+normal (auditado com origem `reenvio`).
+
+Cada envio (ou recusa) vai para a auditoria (`email_ata_enviado`,
+`email_ata_falhou`, `email_ata_nao_enviado`) e para `data/email_ata.log` só
+com o modo, as contagens e os e-mails mascarados.
 
 ### Limites do plano gratuito do Gemini
 
@@ -860,9 +942,10 @@ aguardando revisão"**. Nada é enviado: nem o aviso ao n8n, nem os cartões
 enxerga a ata. `tarefas listar` continua mostrando as tarefas dela, marcadas
 como "ata em rascunho".
 
-**Aprovar** (`atas aprovar ID [--por NOME] [--trello]`): só aprova rascunho.
-Depois de gravar a aprovação, gera o HTML de novo sem a faixa, avisa o n8n
-(e-mail) e, com `--trello` ou `TRELLO_ENVIO_AUTOMATICO=1`, cria os cartões.
+**Aprovar** (`atas aprovar ID [--por NOME] [--trello] [--producao]`): só
+aprova rascunho. Depois de gravar a aprovação, gera o HTML de novo sem a
+faixa, avisa o n8n (e-mail em modo teste; aos destinatários reais só com
+`--producao`, veja [Destinatários da ata](#destinatários-da-ata)) e, com `--trello` ou `TRELLO_ENVIO_AUTOMATICO=1`, cria os cartões.
 Prazos preenchidos enquanto a ata era rascunho são levados aos cartões que já
 existiam. Uma falha no n8n ou no Trello vira aviso e não desfaz a aprovação.
 
@@ -905,7 +988,9 @@ bloqueiam `UPDATE` e `DELETE` na tabela (append-only).
 
 **Eventos registrados:** `ata_gerada`, `ata_atualizada` (reanálise),
 `ata_voltou_para_rascunho`, `ata_aprovada` (manual ou automática),
-`ata_rejeitada`, `email_ata_enviado` / `email_ata_falhou` (aviso ao n8n),
+`ata_rejeitada`, `email_ata_enviado` / `email_ata_falhou` /
+`email_ata_nao_enviado` (aviso ao n8n, com contagens e e-mails mascarados),
+`destinatarios_alterados`,
 `tarefa_status_alterado`, `trello_cartao_criado` / `_movido` / `_arquivado`,
 `trello_vencimento_atualizado`, `trello_falhou`, `followup_executado` (só
 contagens e destinos mascarados), `deduplicacao_aplicada` e
@@ -1092,8 +1177,8 @@ real.
 | Página | O que faz |
 | --- | --- |
 | **Painel** | Cartões de KPI (atas por revisão; tarefas pendentes, em andamento, concluídas e vencidas, com subtexto), gráficos Altair na paleta do tema (por status, por responsável, vencidas por dias de atraso) e a atividade recente da auditoria com ícone por tipo de evento |
-| **Nova reunião** | Envio de `.txt`, `.vtt`, `.docx`, áudio ou vídeo, com a data da reunião e a opção de anonimizar. Avisa que gasta cota e que áudio/vídeo não é anonimizável. Analisa com indicador de progresso, traduz os erros comuns (cota, 503, texto que não é reunião) e mostra o rascunho |
-| **Atas** | Atas em cartões (título, data, arquivo, selo de revisão, tarefas) com filtro por revisão. A ata aparece em seções: resumo em destaque, decisões em cartões com a justificativa, tarefas, riscos com selo de severidade e perguntas. Download do HTML. Botões em três níveis: aprovar (primário), rejeitar (secundário, motivo obrigatório) e excluir (perigo; é preciso marcar a confirmação e digitar o número da ata) |
+| **Nova reunião** | Envio de `.txt`, `.vtt`, `.docx`, áudio ou vídeo, com a data da reunião e a opção de anonimizar. Avisa que gasta cota e que áudio/vídeo não é anonimizável. Campo **Enviar a ata para** (conta os e-mails válidos) e a opção **Aprovar e enviar automaticamente** (desligada; avisa que pula a revisão). Analisa com indicador de progresso, traduz os erros comuns (cota, 503, texto que não é reunião) e mostra o rascunho |
+| **Atas** | Atas em cartões (título, data, arquivo, selo de revisão, tarefas) com filtro por revisão. A ata aparece em seções: resumo em destaque, decisões em cartões com a justificativa, tarefas, riscos com selo de severidade e perguntas. Download do HTML. Destinatários da ata (editáveis enquanto é rascunho) e a prévia de para quem o e-mail vai. Envio aos destinatários reais só com caixa + confirmação; **Reenviar e-mail** em ata aprovada. Botões em três níveis: aprovar (primário), rejeitar (secundário, motivo obrigatório) e excluir (perigo; é preciso marcar a confirmação e digitar o número da ata) |
 | **Tarefas** | Quadro A fazer / Em andamento / Concluído com cartões compactos (descrição, avatar e nome do responsável, prazo em DD/MM/AAAA, selo "Vencida · N dias", link do cartão do Trello, marcação de ata em rascunho) e tabela com filtros (status, responsável, vencidas, ata). Muda o status levando ao Trello o cartão da tarefa. Tem um botão **Simular follow-up** (e-mails mascarados, nada é enviado) |
 | **Auditoria** | Eventos com filtro e ícone por tipo, hashes truncados (o completo aparece em fonte mono num painel expansível) e o botão **Verificar integridade**, que mostra o selo grande "Cadeia íntegra" ou "Adulteração detectada" e o último hash para guardar fora da máquina. A tabela não tem conteúdo de reuniões |
 | **Configuração e governança** | Estado da configuração só como sim/não, contagens e e-mails mascarados, os controles (revisão, anonimização, retenção), a simulação da limpeza e o `docs/GOVERNANCA.md` |

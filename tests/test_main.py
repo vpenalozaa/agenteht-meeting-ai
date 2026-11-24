@@ -59,18 +59,31 @@ def cli(tmp_path, monkeypatch):
     # Estes testes cobrem o envio logo após gerar a ata: revisão humana
     # desligada (com ela ligada, o envio só acontece na aprovação).
     monkeypatch.setenv("AGENTEHT_REVISAO", "0")
+    # Etapa 6c: sem endereço de teste nada é enviado. Estes testes usam a
+    # compatibilidade: modo teste + o destinatário padrão antigo do workflow.
+    monkeypatch.setenv("AGENTEHT_EMAIL_TESTE", "teste@exemplo.com")
+    monkeypatch.setenv("AGENTEHT_EMAIL_PADRAO", "voce@exemplo.com")
     monkeypatch.setattr(sys, "argv", ["main.py", str(transcricao), "--html"])
     return cli
 
 
-def test_webhook_recebe_so_o_nome_do_arquivo_gerado(cli, capsys):
+def test_webhook_recebe_o_arquivo_o_assunto_e_os_destinatarios(cli, capsys):
     assert main.main() == 0
 
     (arquivo,) = cli.saida.iterdir()
     assert cli.chamadas == [
         (
             "http://127.0.0.1:5678/webhook/nova-ata",
-            {"json": {"arquivo": arquivo.name}, "timeout": 15},
+            {
+                "json": {
+                    "arquivo": arquivo.name,
+                    "assunto": "[TESTE] Ata de Reunião — Alinhamento semanal — "
+                               "destinatários reais: v***@exemplo.com",
+                    "destinatarios": ["teste@exemplo.com"],
+                    "modo": "teste",
+                },
+                "timeout": 15,
+            },
         )
     ]
     assert "n8n notificado" in capsys.readouterr().out

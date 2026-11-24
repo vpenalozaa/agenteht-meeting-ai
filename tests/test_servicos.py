@@ -148,6 +148,10 @@ class _N8n:
 
 
 def test_aprovar_grava_html_avisa_n8n_e_cria_cartoes(monkeypatch):
+    # Etapa 6c: sem endereço de teste nada é enviado. Estes testes usam a
+    # compatibilidade: modo teste + o destinatário padrão antigo do workflow.
+    monkeypatch.setenv("AGENTEHT_EMAIL_TESTE", "teste@exemplo.com")
+    monkeypatch.setenv("AGENTEHT_EMAIL_PADRAO", "voce@exemplo.com")
     ids = _cenario()
     n8n = _N8n()
     monkeypatch.setattr(requests, "post", n8n.post)
@@ -166,6 +170,10 @@ def test_aprovar_grava_html_avisa_n8n_e_cria_cartoes(monkeypatch):
 
 
 def test_falha_no_n8n_vira_aviso_e_nao_desfaz(monkeypatch):
+    # Etapa 6c: sem endereço de teste nada é enviado. Estes testes usam a
+    # compatibilidade: modo teste + o destinatário padrão antigo do workflow.
+    monkeypatch.setenv("AGENTEHT_EMAIL_TESTE", "teste@exemplo.com")
+    monkeypatch.setenv("AGENTEHT_EMAIL_PADRAO", "voce@exemplo.com")
     ids = _cenario()
     monkeypatch.setattr(requests, "post", _N8n(falhar=True).post)
 

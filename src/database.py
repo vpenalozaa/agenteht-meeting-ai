@@ -45,6 +45,12 @@ ao Trello, do follow-up e da busca no histórico. Na migração, as atas que já
 existiam viram aprovadas, com `revisada_por` = legado, e isso fica na
 auditoria (evento `migracao_revisao`). A tabela `auditoria` (append-only,
 cadeia de hashes) é criada aqui; o resto fica em auditoria.py.
+
+Destinatários: `reunioes.destinatarios` guarda, em JSON, a lista de e-mails
+que recebem a ata (digitada por reunião; validada em destinatarios.py).
+Bancos anteriores ganham a coluna com lista vazia, depois do backup
+automático e na mesma transação das outras migrações. A lista só pode ser
+editada enquanto a ata é rascunho (`definir_destinatarios`).
 """
 
 import hashlib
@@ -119,6 +125,8 @@ REVISAO_REJEITADA = "rejeitada"
 STATUS_REVISAO = (REVISAO_RASCUNHO, REVISAO_APROVADA, REVISAO_REJEITADA)
 REVISOR_AUTOMATICO = "automático (AGENTEHT_REVISAO=0)"
 REVISOR_LEGADO = "legado (anterior à revisão humana)"
+# Aprovação pedida na criação ("Aprovar e enviar automaticamente", pula a revisão).
+REVISOR_AUTOMATICO_CRIACAO = "automático, sem revisão humana"
 
 # Colunas da revisão em `reunioes`. O DEFAULT 'aprovada' só vale para as atas
 # que já existiam na migração; toda ata nova grava o status explicitamente.
@@ -131,6 +139,9 @@ COLUNAS_REVISAO = {
     "revisada_por": "TEXT",
     "motivo_rejeicao": "TEXT",
 }
+
+# Destinatários do e-mail da ata (lista JSON). Atas antigas ficam com '[]'.
+COLUNAS_DESTINATARIOS = {"destinatarios": "TEXT NOT NULL DEFAULT '[]'"}
 
 
 @dataclass(frozen=True)
@@ -546,6 +557,19 @@ def _migrar_revisao(conexao: sqlite3.Connection) -> list[int]:
     return ids
 
 
+def _faltam_colunas_destinatarios(conexao: sqlite3.Connection) -> bool:
+    existentes = _colunas(conexao, "reunioes")
+    return bool(existentes) and not COLUNAS_DESTINATARIOS.keys() <= existentes
+
+
+def _migrar_destinatarios(conexao: sqlite3.Connection) -> None:
+    """`ADD COLUMN ... DEFAULT '[]'`: as atas existentes ficam sem destinatários."""
+    existentes = _colunas(conexao, "reunioes")
+    for nome, tipo in COLUNAS_DESTINATARIOS.items():
+        if nome not in existentes:
+            conexao.execute(f"ALTER TABLE reunioes ADD COLUMN {nome} {tipo}")
+
+
 def preparar_banco(conexao: sqlite3.Connection) -> int:
     """Cria as tabelas ou migra um banco antigo, na conexão dada.
 
@@ -554,6 +578,7 @@ def preparar_banco(conexao: sqlite3.Connection) -> int:
     conexao.execute(_SQL_CRIAR_TABELA)
     _migrar(conexao)
     legado = _migrar_revisao(conexao)
+    _migrar_destinatarios(conexao)
     conexao.execute(_SQL_CRIAR_TABELA_TAREFAS)
     _migrar_colunas_tarefas(conexao)
     migradas = _migrar_tarefas(conexao)
@@ -600,7 +625,7 @@ def caminho_backup_migracao(momento: datetime | None = None) -> Path:
 
 
 def _precisa_backup_antes_de_migrar() -> bool:
-    """O banco existe, tem a tabela de atas e falta algo das etapas 3, 4 ou 5a."""
+    """O banco existe, tem a tabela de atas e falta algo das etapas 3, 4, 5a ou 6c."""
     if not DB_PATH.is_file():
         return False
     with closing(sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)) as conexao:
@@ -609,6 +634,7 @@ def _precisa_backup_antes_de_migrar() -> bool:
         return (
             _faltam_colunas_tarefas(conexao)
             or _faltam_colunas_revisao(conexao)
+            or _faltam_colunas_destinatarios(conexao)
             or not auditoria.tabela_existe(conexao)
         )
 
@@ -1084,6 +1110,7 @@ class AtaRegistrada:
     motivo_rejeicao: str | None
     ata: Ata
     total_tarefas: int = 0
+    destinatarios: tuple[str, ...] = ()
 
 
 _SQL_SELECIONAR_ATAS = """
@@ -1103,7 +1130,19 @@ def _linha_para_ata(linha: sqlite3.Row) -> AtaRegistrada:
         motivo_rejeicao=linha["motivo_rejeicao"],
         ata=Ata.model_validate(_linha_para_registro(linha)["ata"]),
         total_tarefas=linha["total_tarefas"],
+        destinatarios=_lista_de_emails(linha),
     )
+
+
+def _lista_de_emails(linha: sqlite3.Row) -> tuple[str, ...]:
+    """A coluna `destinatarios` como tupla; JSON inválido vale como lista vazia."""
+    if "destinatarios" not in linha.keys():
+        return ()
+    try:
+        valor = json.loads(linha["destinatarios"] or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return ()
+    return tuple(str(e) for e in valor if isinstance(e, str)) if isinstance(valor, list) else ()
 
 
 def status_revisao_valido(status: str) -> str:
@@ -1159,6 +1198,37 @@ def _erro_de_transicao(ata_id: int, atual: str, acao: str) -> RevisaoError:
             "transcrição outra vez: a nova versão volta como rascunho."
         )
     return RevisaoError(f"A ata #{ata_id} já está rejeitada.")
+
+
+def definir_destinatarios(
+    ata_id: int, emails: list[str], somente_rascunho: bool = True
+) -> tuple[tuple[str, ...], AtaRegistrada]:
+    """Grava a lista de destinatários (já validada); devolve (anterior, ata).
+
+    Com `somente_rascunho` (o padrão, usado na edição), só um rascunho pode
+    mudar: depois de aprovada, a ata já pode ter sido enviada. A gravação
+    logo após a análise passa False (a ata pode ter sido aprovada
+    automaticamente, com AGENTEHT_REVISAO=0); ata rejeitada nunca muda.
+    """
+    inicializar_banco()
+    with closing(_conectar()) as conexao, conexao:
+        linha = conexao.execute(
+            "SELECT status_revisao, destinatarios FROM reunioes WHERE id = ?", (ata_id,)
+        ).fetchone()
+        if linha is None:
+            raise AtaNaoEncontradaError(f"Ata {ata_id} não encontrada.")
+        status = linha["status_revisao"]
+        if status == REVISAO_REJEITADA or (somente_rascunho and status != REVISAO_RASCUNHO):
+            raise RevisaoError(
+                f"Os destinatários da ata #{ata_id} só podem ser alterados enquanto ela é "
+                f"rascunho (ela está {status})."
+            )
+        anterior = _lista_de_emails(linha)
+        conexao.execute(
+            "UPDATE reunioes SET destinatarios = ? WHERE id = ?",
+            (json.dumps(list(emails), ensure_ascii=False), ata_id),
+        )
+    return anterior, buscar_ata(ata_id)
 
 
 def aprovar_ata(ata_id: int, por: str) -> AtaRegistrada:

@@ -15,6 +15,7 @@ como usar o AgenteHT com reuniões reais.
 flowchart LR
     subgraph LOCAL["Máquina local"]
         ENT["Transcrição .txt<br/>Teams .vtt/.docx<br/>Gravação .mp4/.mp3"]
+        DEST["Destinatários digitados<br/>(e-mails, por reunião)"]
         ANON["Anonimização<br/>(opcional)<br/>marcadores na memória"]
         AG["Agente + guardrails"]
         REST["Restaura os valores reais<br/>na ata"]
@@ -29,6 +30,7 @@ flowchart LR
     GEM["Gemini (Google)"]
     TRE["Trello"]
     SMTP["SMTP / Gmail"]
+    TERC["Destinatários da ata<br/>(terceiros)"]
 
     ENT -->|".txt e Teams"| ANON
     ENT -->|"gravação: arquivo<br/>original (não anonimizável)"| GEM
@@ -37,16 +39,26 @@ flowchart LR
     ANON -->|"texto com marcadores<br/>(ou original, se desligada)"| GEM
     GEM -->|"ata com marcadores"| REST
     REST --> AG --> DB
+    DEST -->|"validados"| DB
     DB --> REV
     REV -->|"aprovada"| HTML
-    HTML --> N8N --> SMTP
+    HTML -->|"arquivo + assunto +<br/>lista de destinatários"| N8N --> SMTP
+    SMTP -->|"1 e-mail por destinatário<br/>(modo teste: só o endereço de teste)"| TERC
     REV -->|"aprovada"| TRE
     DB -->|"follow-up de vencidas<br/>(só atas aprovadas)"| N8N
     DB -. "backup antes de migrar,<br/>deduplicar ou excluir" .-> BKP
 ```
 
 Com a revisão humana ligada (o padrão), nada vai para o Trello, para o
-e-mail ou para a cobrança antes da aprovação. A única saída antes da revisão
+e-mail ou para a cobrança antes da aprovação. A exceção é a opção
+**Aprovar e enviar automaticamente** da interface, desligada por padrão: ela
+pula a revisão de propósito e fica registrada na auditoria (`pula_revisao`).
+
+Os **e-mails dos destinatários** de cada ata passam a ser guardados
+localmente (`reunioes.destinatarios`), e a ata vai a **terceiros** por e-mail.
+O envio aos destinatários reais exige uma opção explícita (`--producao` ou a
+caixa "Enviar aos destinatários reais" com confirmação); sem ela, vale o modo
+teste. A única saída antes da revisão
 é a análise pelo Gemini, que é o que gera a ata.
 
 ## 2. O que sai da máquina e para quem
@@ -56,20 +68,21 @@ e-mail ou para a cobrança antes da aprovação. A única saída antes da revis�
 | **Gemini (Google)**, transcrição | O **arquivo de áudio** da gravação (de vídeo, só o áudio extraído) | `python src/main.py gravacao.mp4` (só na primeira vez; depois usa o cache) | Não dá para anonimizar áudio: vozes e nomes ditos vão como estão. |
 | **Gemini (Google)**, análise | A **transcrição** em texto e, se o agente consultar o histórico, resumo, decisões e tarefas de até 3 reuniões anteriores aprovadas | Toda análise | Com `--anonimizar`, e-mails, telefones, CPFs, CNPJs, nomes dos participantes e termos da lista viram marcadores, inclusive no histórico. |
 | **Trello** | **Descrição, responsável e prazo** de cada tarefa (o cartão) | `atas aprovar --trello`, `trello enviar` ou envio automático, só de atas aprovadas | Na exclusão de uma ata, os cartões são **arquivados**, não apagados. |
-| **n8n (local)** | O **nome do arquivo HTML** da ata e, no follow-up, a lista de tarefas vencidas com responsável e e-mail | Na aprovação (ou na geração, sem revisão) e no follow-up | Roda na própria máquina (`127.0.0.1`). |
-| **SMTP / Gmail** (via n8n) | O **e-mail com a ata** (HTML) ou a **cobrança** das tarefas vencidas | Disparado pelo n8n | O conteúdo da ata chega aos destinatários e ao provedor de e-mail. |
+| **n8n (local)** | O **nome do arquivo HTML** da ata, o **assunto** e a **lista de destinatários** (em modo teste, só o endereço de teste; o assunto leva os reais mascarados); no follow-up, a lista de tarefas vencidas com responsável e e-mail | Na aprovação, no reenvio (ou na geração, sem revisão) e no follow-up | Roda na própria máquina (`127.0.0.1`). |
+| **SMTP / Gmail** (via n8n) | O **e-mail com a ata** (HTML), um por destinatário, ou a **cobrança** das tarefas vencidas | Disparado pelo n8n | O conteúdo da ata chega a **terceiros** (os destinatários) e ao provedor de e-mail. Ninguém vê o endereço dos outros. |
+| **Destinatários da ata** (terceiros) | A **ata completa** (resumo, decisões, tarefas, riscos, perguntas) | Só em produção (`--producao` ou caixa + confirmação na interface) | A lista é digitada por reunião; até 20 e-mails por ata. |
 
 ## 3. O que fica guardado localmente
 
 | Onde | O que | Por quanto tempo |
 | --- | --- | --- |
-| `data/agenteht.db`: `reunioes` | A ata completa (resumo, decisões, tarefas, riscos, perguntas), o nome do arquivo de origem, o hash da transcrição e a revisão | Até a exclusão (`atas excluir`) |
+| `data/agenteht.db`: `reunioes` | A ata completa (resumo, decisões, tarefas, riscos, perguntas), o nome do arquivo de origem, o hash da transcrição, a revisão e os **e-mails dos destinatários** (completos) | Até a exclusão (`atas excluir`) |
 | `data/agenteht.db`: `tarefas` | Descrição, responsável, prazo, status, vínculo com o Trello e cobranças | Até a exclusão da ata |
 | `data/agenteht.db`: `auditoria` | Eventos com ids, contagens, status, nomes de arquivo e e-mails mascarados; nunca conteúdo | Permanente (append-only) |
 | `transcricoes/*.txt` | Transcrição das gravações e das conversões do Teams (cache) | `AGENTEHT_RETENCAO_DIAS` (padrão 90) |
 | `output/*.html` | A ata em HTML (rascunho e aprovada) | `AGENTEHT_RETENCAO_DIAS` (padrão 90) |
 | `data/backups/*.db` | Cópias do banco antes de migrações, deduplicação e exclusões | `AGENTEHT_RETENCAO_BACKUPS_DIAS` (padrão 30), mantendo sempre os 3 mais recentes |
-| `data/*.log` | Erros do Trello, resumo do follow-up (e-mails mascarados) e falhas da auditoria | Sem expurgo automático |
+| `data/*.log` | Erros do Trello, resumo do follow-up e do envio da ata (`email_ata.log`; e-mails mascarados) e falhas da auditoria | Sem expurgo automático |
 | `config/responsaveis.json` e `config/termos_sensiveis.txt` | E-mails dos responsáveis e termos sensíveis | Mantidos por você (fora do git) |
 
 O **mapeamento da anonimização** (marcador ↔ valor real) nunca é guardado:
@@ -80,6 +93,12 @@ ele existe só na memória durante a análise.
 - **Revisão humana** (`AGENTEHT_REVISAO=1`, padrão): a ata da IA nasce
   rascunho. Sem aprovação, não há e-mail, cartões, cobrança nem uso como
   memória do agente. Rejeitar exige motivo e cancela as tarefas.
+- **Envio seguro da ata**: modo teste por padrão (`AGENTEHT_EMAIL_TESTE`, ou
+  `FOLLOWUP_EMAIL_TESTE`); produção só com opção explícita e, na interface,
+  confirmação com o número de pessoas. Sem destinatários (e sem o padrão
+  antigo, que só vale em modo teste) nada sai. Os destinatários só podem
+  ser editados enquanto a ata é rascunho; no modo demonstração, o envio é
+  só simulado.
 - **Auditoria com cadeia de hash**: cada evento é uma linha com o SHA-256 da
   anterior. Triggers bloqueiam UPDATE e DELETE, e `auditoria verificar`
   aponta o primeiro registro adulterado.
@@ -96,8 +115,26 @@ ele existe só na memória durante a análise.
     chaves e tokens removidos, nenhum texto de reunião.
   - O follow-up registra só contagens e destinos mascarados.
   - Credenciais ficam no `.env`, fora do git.
-  - O e-mail ao n8n leva só o nome do arquivo.
+  - O aviso ao n8n leva o nome do arquivo, o assunto e só os destinatários
+    que vão receber de fato (em modo teste, só o endereço de teste).
+  - Envio da ata e mudanças nos destinatários ficam na auditoria e em
+    `data/email_ata.log` só com contagens e e-mails mascarados.
   - A busca no histórico devolve no máximo 3 reuniões.
+
+### Substituir o workflow antigo do n8n
+
+O workflow anterior (`agente ht`) mandava a ata a um destinatário fixo. O
+novo (`n8n/workflow_envio_ata.json`) usa o mesmo caminho `/webhook/nova-ata`
+e envia um e-mail por destinatário da lista. Para trocar sem enviar a ata
+para quem não devia:
+
+1. **Despublique o workflow antigo primeiro** (os dois não podem ocupar o
+   mesmo caminho, e o antigo ignora a lista de destinatários).
+2. Importe o novo, ligue a mesma credencial SMTP e ajuste o remetente.
+3. Publique o novo e teste em modo teste antes de qualquer `--producao`.
+4. Se o endereço fixo do antigo ainda for útil, defina-o como
+   `AGENTEHT_EMAIL_PADRAO`: ele só vale para atas sem destinatários e em
+   modo teste.
 
 ## 5. Riscos e limitações
 
