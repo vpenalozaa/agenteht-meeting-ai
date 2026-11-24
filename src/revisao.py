@@ -8,6 +8,11 @@ aprovada automaticamente, e isso fica registrado na auditoria.
 
 - `aprovar`: grava quem aprovou e quando. As ações automáticas (HTML + n8n,
   Trello) ficam com a CLI (main.py), que já sabe executá-las.
+- `aprovar_sem_revisao`: a aprovação automática pedida na criação ("Aprovar
+  e enviar automaticamente", desligada por padrão): `revisada_por` diz que
+  foi automática e quem pediu, e a auditoria marca `pula_revisao`.
+- `definir_destinatarios`: valida (destinatarios.py) e grava a lista; na
+  edição, só em rascunho.
 - `rejeitar`: exige motivo; cancela as tarefas em aberto da ata e arquiva os
   cartões do Trello que existirem (falha no Trello só vira aviso).
 
@@ -23,9 +28,11 @@ from dotenv import load_dotenv
 
 import auditoria
 import database
+import destinatarios as validacao
 from database import (
     REVISAO_APROVADA,
     REVISOR_AUTOMATICO,
+    REVISOR_AUTOMATICO_CRIACAO,
     AtaRegistrada,
     ResultadoGravacao,
 )
@@ -106,6 +113,47 @@ def aprovar(ata_id: int, por: str | None = None) -> AtaRegistrada:
         {"automatica": False, "por": por, "arquivo": registro.arquivo_origem,
          "tarefas": registro.total_tarefas},
     )
+    return registro
+
+
+def aprovar_sem_revisao(ata_id: int, pedido_por: str | None = None) -> AtaRegistrada:
+    """Aprova o rascunho sem conferência humana, a pedido de quem criou a ata.
+
+    `revisada_por` fica "automático, sem revisão humana (pedido por X)", e a
+    auditoria registra `automatica` e `pula_revisao`.
+    """
+    pedido_por = (pedido_por or "").strip() or revisor_padrao()
+    por = f"{REVISOR_AUTOMATICO_CRIACAO} (pedido por {pedido_por})"
+    registro = database.aprovar_ata(ata_id, por)
+    auditoria.registrar(
+        auditoria.ATA_APROVADA, "ata", ata_id,
+        {"automatica": True, "pula_revisao": True, "por": por, "origem": "criacao",
+         "arquivo": registro.arquivo_origem, "tarefas": registro.total_tarefas},
+    )
+    return registro
+
+
+def definir_destinatarios(
+    ata_id: int, entrada, por: str | None = None, na_criacao: bool = False
+) -> AtaRegistrada:
+    """Valida e grava os destinatários (DestinatariosError se inválidos).
+
+    Edição (padrão): só em rascunho (RevisaoError). Na criação (`na_criacao`),
+    também numa ata já aprovada automaticamente. Auditado só com contagens e
+    e-mails mascarados.
+    """
+    emails = validacao.validar(entrada)
+    anterior, registro = database.definir_destinatarios(
+        ata_id, emails, somente_rascunho=not na_criacao
+    )
+    if list(anterior) != emails:
+        auditoria.registrar(
+            auditoria.DESTINATARIOS_ALTERADOS, "ata", ata_id,
+            {"antes": len(anterior), "depois": len(emails),
+             "destinatarios_mascarados": validacao.mascarar_lista(emails),
+             "origem": "criacao" if na_criacao else "edicao",
+             "por": (por or "").strip() or revisor_padrao()},
+        )
     return registro
 
 

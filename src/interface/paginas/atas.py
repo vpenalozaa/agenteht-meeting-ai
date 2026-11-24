@@ -1,9 +1,11 @@
-"""Atas: lista em cartões, a ata em seções e as ações de revisão e exclusão."""
+"""Atas: lista em cartões, a ata em seções, os destinatários e as ações de
+revisão, reenvio do e-mail e exclusão."""
 
 from datetime import datetime
 
 import streamlit as st
 
+import destinatarios
 import revisao
 import servicos
 from database import RevisaoError, TarefaError
@@ -39,15 +41,41 @@ def _executar(acao, *args, carregando: str):
         return None
 
 
-def _aprovar(ata_id: int) -> None:
+def _opcao_producao(total: int, chave: str) -> tuple[bool, int | None, bool]:
+    """Caixa "Enviar aos destinatários reais" + confirmação (dentro de um form).
+    Devolve (producao, confirmar_total, ok)."""
+    producao = st.checkbox(
+        "Enviar aos destinatários reais", value=False, key=f"producao_{chave}",
+        help="Desmarcado, vale o modo teste: tudo vai para o endereço de teste do .env.",
+    )
+    confirmado = st.checkbox(f"Confirmo: {total} pessoa(s) vão receber a ata", value=False,
+                             key=f"confirma_envio_{chave}")
+    if not producao:
+        return False, None, True
+    return True, (total if confirmado else None), confirmado and total > 0
+
+
+def _erro_de_confirmacao(total: int) -> None:
+    if total == 0:
+        st.error("A ata não tem destinatários: não há para quem enviar em produção.", icon="✉️")
+    else:
+        st.error(f"Marque a confirmação: {total} pessoa(s) vão receber a ata.", icon="✉️")
+
+
+def _aprovar(ata_id: int, total: int) -> None:
     st.caption("Grava a aprovação e dispara as ações automáticas: e-mail (n8n) e, se pedido, cartões no Trello.")
     with st.form(f"aprovar_{ata_id}", border=False):
         por = st.text_input("Aprovado por", value=revisao.revisor_padrao())
         trello = st.checkbox("Criar os cartões no Trello",
                              help="Também ligado por TRELLO_ENVIO_AUTOMATICO=1 no .env.")
+        producao, confirmar_total, ok = _opcao_producao(total, f"aprovar_{ata_id}")
         if not st.form_submit_button("✅ Aprovar", type="primary"):
             return
-    resultado = _executar(servicos.aprovar_ata, ata_id, por, trello, carregando="Aprovando e executando as ações…")
+    if not ok:
+        _erro_de_confirmacao(total)
+        return
+    resultado = _executar(servicos.aprovar_ata, ata_id, por, trello, producao, confirmar_total,
+                          carregando="Aprovando e executando as ações…")
     if resultado is None:
         return
     mensagens = [("success", f"Ata #{ata_id} aprovada por {resultado.registro.revisada_por}.")]
@@ -57,6 +85,60 @@ def _aprovar(ata_id: int) -> None:
     comum.guardar_mensagens(CHAVE_MENSAGENS, mensagens)
     comum.apos_alteracao()
     st.rerun()
+
+
+def _reenviar(ata_id: int, total: int) -> None:
+    st.caption("Gera o HTML de novo e avisa o n8n, com as mesmas regras do envio normal. Fica na auditoria.")
+    with st.form(f"reenviar_{ata_id}", border=False):
+        por = st.text_input("Pedido por", value=revisao.revisor_padrao())
+        producao, confirmar_total, ok = _opcao_producao(total, f"reenviar_{ata_id}")
+        if not st.form_submit_button("📨 Reenviar e-mail"):
+            return
+    if not ok:
+        _erro_de_confirmacao(total)
+        return
+    efeito = _executar(servicos.reenviar_email, ata_id, producao, confirmar_total, por,
+                       carregando="Reenviando…")
+    if efeito is None:
+        return
+    comum.guardar_mensagens(CHAVE_MENSAGENS, [_efeito(efeito)])
+    comum.apos_alteracao()
+    st.rerun()
+
+
+def _destinatarios(registro) -> None:
+    """Lista os destinatários; num rascunho, permite editá-los."""
+    total = len(registro.destinatarios)
+    comum.secao(f"Destinatários ({total})", "Quem recebe a ata por e-mail depois da aprovação.", "📧")
+    if registro.destinatarios:
+        comum.mostrar(tema.lista(list(registro.destinatarios)))
+    else:
+        comum.vazio("Sem destinatários", "Informe os e-mails para a ata ser enviada.", "📧")
+    try:
+        st.caption(f"Envio agora: {servicos.plano_de_envio(registro.id).descricao()}")
+    except Exception as erro:  # noqa: BLE001 - a prévia nunca derruba a página
+        comum.mostrar_erro(erro)
+    if registro.status_revisao != "rascunho":
+        return
+    with st.expander("✏️ Editar destinatários"):
+        chave = f"destinos_{registro.id}"
+        texto = st.text_area("Enviar a ata para", value="\n".join(registro.destinatarios), key=chave,
+                             help="Vírgula, ponto e vírgula ou quebra de linha; até "
+                                  f"{destinatarios.MAX_DESTINATARIOS}.")
+        leitura = destinatarios.ler(texto)
+        st.caption(f"📧 {len(leitura.validos)} destinatário(s) válido(s) reconhecido(s).")
+        if (erro := leitura.erro()) is not None:
+            st.error(erro, icon="✍️")
+        if not st.button("💾 Salvar destinatários", disabled=not leitura.ok, key=f"salvar_{chave}"):
+            return
+        if _executar(servicos.definir_destinatarios, registro.id, texto, revisao.revisor_padrao(),
+                     carregando="Salvando…") is None:
+            return
+        st.session_state.pop(chave, None)
+        comum.guardar_mensagens(CHAVE_MENSAGENS, [
+            ("success", f"Destinatários da ata #{registro.id}: {len(leitura.validos)}.")])
+        comum.apos_alteracao()
+        st.rerun()
 
 
 def _rejeitar(ata_id: int) -> None:
@@ -161,11 +243,15 @@ def render() -> None:
         "⬇️ Baixar o HTML da ata", servicos.html_da_ata(registro.id),
         file_name=f"ata_{registro.id}.html", mime="text/html", type="tertiary",
     )
+    _destinatarios(registro)
 
     comum.secao("Ações", "Aprovar é a ação principal; rejeitar e excluir pedem confirmação.", "⚙️")
     if registro.status_revisao == "rascunho":
         with st.expander("✅ Aprovar esta ata", expanded=True):
-            _aprovar(registro.id)
+            _aprovar(registro.id, len(registro.destinatarios))
+    if registro.status_revisao == "aprovada":
+        with st.expander("📨 Reenviar e-mail"):
+            _reenviar(registro.id, len(registro.destinatarios))
     if registro.status_revisao != "rejeitada":
         with st.expander("🚫 Rejeitar esta ata"):
             _rejeitar(registro.id)

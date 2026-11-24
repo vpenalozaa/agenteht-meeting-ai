@@ -10,6 +10,7 @@ Uso:
     python src/main.py samples/reuniao.mp4 --html
     python src/main.py samples/reuniao.mp4 --retranscrever
     python src/main.py samples/reuniao_exemplo.txt --anonimizar   # mascara dados pessoais
+    python src/main.py samples/reuniao_exemplo.txt --para ana@exemplo.com,bruno@exemplo.com
 
 Tarefas registradas (com status):
     python src/main.py tarefas listar
@@ -37,7 +38,10 @@ Follow-up das tarefas vencidas (e-mail via n8n):
 Revisão humana (com AGENTEHT_REVISAO=1, o padrão, a ata nasce rascunho):
     python src/main.py atas listar --status rascunho
     python src/main.py atas ver 12
-    python src/main.py atas aprovar 12                # e-mail, Trello: só agora
+    python src/main.py atas aprovar 12                # e-mail (modo teste), Trello: só agora
+    python src/main.py atas aprovar 12 --producao     # e-mail aos destinatários reais
+    python src/main.py atas destinatarios 12 --para "ana@exemplo.com; bruno@exemplo.com"
+    python src/main.py atas reenviar 12               # reenvia o e-mail (modo teste)
     python src/main.py atas rejeitar 12 --motivo "responsáveis trocados"
 
 Auditoria (log append-only com cadeia de hashes):
@@ -71,6 +75,7 @@ from agent import AgenteError, analisar_reuniao
 import anonimizacao
 import auditoria
 import demo
+import destinatarios as validacao_destinatarios
 import notificacao
 import privacidade
 import revisao
@@ -308,8 +313,38 @@ def _criar_parser() -> argparse.ArgumentParser:
             f"(também ligado por {anonimizacao.VAR_ANONIMIZAR}=1 no .env)"
         ),
     )
+    _argumento_para(parser)
+    _argumento_producao(parser)
     parser.add_argument("-h", "--help", action="help", help="mostra esta ajuda e sai")
     return parser
+
+
+def _destinatarios_argumento(texto: str) -> list[str]:
+    try:
+        return validacao_destinatarios.validar(texto)
+    except validacao_destinatarios.DestinatariosError as erro:
+        raise argparse.ArgumentTypeError(str(erro)) from None
+
+
+def _argumento_para(parser: argparse.ArgumentParser, obrigatorio: bool = False) -> None:
+    parser.add_argument(
+        "--para", type=_destinatarios_argumento, metavar="EMAILS", required=obrigatorio,
+        help=(
+            "e-mails de quem recebe a ata, separados por vírgula ou ponto e vírgula "
+            f"(até {validacao_destinatarios.MAX_DESTINATARIOS})"
+        ),
+    )
+
+
+def _argumento_producao(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--producao", action="store_true",
+        help=(
+            "envia o e-mail da ata aos destinatários reais; sem isso, vale o modo teste "
+            f"(tudo vai para {notificacao.VAR_EMAIL_TESTE} ou "
+            f"{notificacao.VAR_EMAIL_TESTE_ALTERNATIVA})"
+        ),
+    )
 
 
 AVISO_ANONIMIZACAO_GRAVACAO = (
@@ -366,14 +401,30 @@ def _motivo_da_falha(erro: requests.RequestException, url: str) -> str:
     return notificacao.motivo_da_falha(erro, url)
 
 
-def notificar_n8n(nome_arquivo: str, ata_id: int | None = None) -> bool:
-    """Avisa o n8n de que há uma ata nova em HTML; diz se o aviso chegou.
+def notificar_n8n(
+    nome_arquivo: str,
+    ata_id: int | None = None,
+    ata: Ata | None = None,
+    destinatarios=(),
+    producao: bool = False,
+    origem: str = "aprovacao",
+    por: str | None = None,
+) -> bool:
+    """Avisa o n8n de que há uma ata em HTML para enviar; diz se o aviso chegou.
 
-    Uma falha aqui nunca interrompe o programa: a ata já está salva, só o
-    e-mail automático deixa de ser disparado. O resultado vai para a
-    auditoria (só o nome do arquivo e o motivo da falha).
+    Para quem vai segue notificacao.planejar_envio (modo teste por padrão,
+    produção só com --producao). Uma falha aqui nunca interrompe o programa:
+    a ata já está salva, só o e-mail deixa de ser disparado. O resultado vai
+    para a auditoria e para data/email_ata.log (e-mails mascarados).
     """
-    resultado = notificacao.avisar_ata(nome_arquivo, ata_id, url=_url_do_webhook())
+    plano = notificacao.planejar_envio(destinatarios, ata or Ata(tipo_reuniao="Reunião", resumo="-"),
+                                       producao)
+    resultado = notificacao.avisar_ata(
+        nome_arquivo, ata_id, url=_url_do_webhook(), plano=plano, origem=origem, por=por
+    )
+    if not plano.enviar:
+        print(f"✉️  {plano.motivo}", file=sys.stderr)
+        return False
     if not resultado.enviado:
         print(
             f"⚠️  Não foi possível notificar o n8n: {resultado.motivo}. "
@@ -382,6 +433,7 @@ def notificar_n8n(nome_arquivo: str, ata_id: int | None = None) -> bool:
         )
         return False
     print("📨  n8n notificado para o envio da ata por e-mail.")
+    print(f"    {plano.descricao()}")
     return True
 
 
@@ -471,6 +523,7 @@ def main() -> int:
         status = REVISAO_RASCUNHO if revisao.revisao_ligada() else REVISAO_APROVADA
     else:
         ata_id, status = situacao
+    destinos = _gravar_destinatarios(ata_id, args.para)
     if status != REVISAO_APROVADA:
         return _ata_sem_efeito(ata, caminho.name, ata_id, status, args)
 
@@ -481,12 +534,29 @@ def main() -> int:
             print(f"\n❌  Não foi possível salvar o HTML da ata: {erro}", file=sys.stderr)
             return 1
         print(f"📄  HTML salvo em {arquivo_html}")
-        notificar_n8n(arquivo_html.name, ata_id)
+        notificar_n8n(arquivo_html.name, ata_id, ata, destinos, args.producao)
 
     if _envio_automatico_ligado(args.trello):
         enviar_ata_ao_trello(transcricao)
 
     return 0
+
+
+def _gravar_destinatarios(ata_id: int | None, emails: list[str] | None) -> tuple[str, ...]:
+    """Grava os destinatários do --para na ata; devolve os que valem para o envio."""
+    if ata_id is None:
+        if emails:
+            print("⚠️  Destinatários não gravados: a ata não está no histórico.", file=sys.stderr)
+        return tuple(emails or ())
+    if emails:
+        try:
+            registro = revisao.definir_destinatarios(ata_id, emails, na_criacao=True)
+        except RevisaoError as erro:
+            print(f"⚠️  Destinatários não gravados: {erro}", file=sys.stderr)
+        else:
+            print(f"📧  {len(registro.destinatarios)} destinatário(s) gravado(s) na ata #{ata_id}.")
+            return registro.destinatarios
+    return buscar_ata(ata_id).destinatarios
 
 
 def _ata_sem_efeito(
@@ -1155,7 +1225,29 @@ def _criar_parser_atas() -> argparse.ArgumentParser:
         "--trello", action="store_true",
         help=f"cria os cartões no Trello (também ligado por {VAR_ENVIO_AUTOMATICO}=1)",
     )
+    _argumento_producao(aprovar)
     _ajuda(aprovar)
+
+    destinos = _subcomando(
+        comandos, COMANDO_ATAS, "destinatarios", "troca os destinatários de um rascunho",
+        "Grava os e-mails de quem recebe a ata. Só enquanto a ata é rascunho.",
+    )
+    destinos.add_argument("id", type=_id_ata, help="número da ata, como na listagem")
+    _argumento_para(destinos, obrigatorio=True)
+    destinos.add_argument("--por", metavar="NOME", help="quem alterou (padrão: o usuário do sistema)")
+    _ajuda(destinos)
+
+    reenviar = _subcomando(
+        comandos, COMANDO_ATAS, "reenviar", "envia de novo o e-mail de uma ata aprovada",
+        (
+            "Gera o HTML de novo e avisa o n8n, com as mesmas regras do envio normal: "
+            "modo teste por padrão, destinatários reais só com --producao."
+        ),
+    )
+    reenviar.add_argument("id", type=_id_ata, help="número da ata, como na listagem")
+    reenviar.add_argument("--por", metavar="NOME", help="quem pediu (padrão: o usuário do sistema)")
+    _argumento_producao(reenviar)
+    _ajuda(reenviar)
 
     rejeitar = _subcomando(
         comandos, COMANDO_ATAS, "rejeitar", "rejeita a ata e cancela as tarefas dela",
@@ -1213,6 +1305,10 @@ def _imprimir_resumo_ata(registro: AtaRegistrada) -> None:
         print(f"    👤 {linha}")
     if registro.motivo_rejeicao:
         print(f"    💬 motivo: {registro.motivo_rejeicao}")
+    if registro.destinatarios:
+        print(f"    📧 {len(registro.destinatarios)} destinatário(s): {', '.join(registro.destinatarios)}")
+    else:
+        print("    📧 sem destinatários")
 
 
 def _atas_listar(args: argparse.Namespace) -> int:
@@ -1248,7 +1344,9 @@ def _atas_ver(args: argparse.Namespace) -> int:
     return 0
 
 
-def executar_acoes_da_aprovacao(registro: AtaRegistrada, trello_flag: bool = False) -> int:
+def executar_acoes_da_aprovacao(
+    registro: AtaRegistrada, trello_flag: bool = False, producao: bool = False
+) -> int:
     """O que a ata aprovada dispara: HTML sem o aviso + n8n, Trello e vencimentos.
 
     Cada ação falha sozinha (aviso), sem desfazer a aprovação. Devolve 1 se o
@@ -1262,7 +1360,8 @@ def executar_acoes_da_aprovacao(registro: AtaRegistrada, trello_flag: bool = Fal
         codigo = 1
     else:
         print(f"📄  HTML salvo em {arquivo_html}")
-        notificar_n8n(arquivo_html.name, registro.id)
+        notificar_n8n(arquivo_html.name, registro.id, registro.ata, registro.destinatarios, producao,
+                      por=registro.revisada_por)
     if _envio_automatico_ligado(trello_flag):
         enviar_tarefas_da_ata_ao_trello(registro.id)
     # Prazos preenchidos enquanto a ata era rascunho ficaram fora do Trello.
@@ -1271,10 +1370,52 @@ def executar_acoes_da_aprovacao(registro: AtaRegistrada, trello_flag: bool = Fal
     return codigo
 
 
+def _exigir_destinatarios_para_producao(registro: AtaRegistrada) -> bool:
+    if registro.destinatarios:
+        print(f"🚀  Produção: {len(registro.destinatarios)} pessoa(s) vão receber a ata.")
+        return True
+    print(
+        f"❌  A ata #{registro.id} não tem destinatários: não há para quem enviar em produção. "
+        f"Defina com: python src/main.py {COMANDO_ATAS} destinatarios {registro.id} --para ...",
+        file=sys.stderr,
+    )
+    return False
+
+
 def _atas_aprovar(args: argparse.Namespace) -> int:
+    if args.producao and not _exigir_destinatarios_para_producao(buscar_ata(args.id)):
+        return 2
     registro = revisao.aprovar(args.id, args.por)
     print(f"✅  Ata #{registro.id} aprovada por {registro.revisada_por}.")
-    return executar_acoes_da_aprovacao(registro, args.trello)
+    return executar_acoes_da_aprovacao(registro, args.trello, args.producao)
+
+
+def _atas_destinatarios(args: argparse.Namespace) -> int:
+    registro = revisao.definir_destinatarios(args.id, args.para, args.por)
+    print(f"📧  Ata #{registro.id}: {len(registro.destinatarios)} destinatário(s) gravado(s).")
+    for email in registro.destinatarios:
+        print(f"    • {email}")
+    return 0
+
+
+def _atas_reenviar(args: argparse.Namespace) -> int:
+    registro = buscar_ata(args.id)
+    if registro.status_revisao != REVISAO_APROVADA:
+        print(f"❌  Só uma ata aprovada pode ter o e-mail reenviado (a #{registro.id} está "
+              f"{registro.status_revisao}).", file=sys.stderr)
+        return 2
+    if args.producao and not _exigir_destinatarios_para_producao(registro):
+        return 2
+    try:
+        arquivo_html = salvar_html(registro.ata, registro.arquivo_origem)
+    except OSError as erro:
+        print(f"❌  Não foi possível salvar o HTML da ata: {erro}", file=sys.stderr)
+        return 1
+    print(f"📄  HTML salvo em {arquivo_html}")
+    por = (args.por or "").strip() or revisao.revisor_padrao()
+    enviado = notificar_n8n(arquivo_html.name, registro.id, registro.ata, registro.destinatarios,
+                            args.producao, origem="reenvio", por=por)
+    return 0 if enviado else 1
 
 
 def _atas_rejeitar(args: argparse.Namespace) -> int:
@@ -1329,12 +1470,14 @@ def _atas_excluir(args: argparse.Namespace) -> int:
 
 
 def comando_atas(argumentos: list[str]) -> int:
-    """`python src/main.py atas listar|ver|aprovar|rejeitar|excluir ...`."""
+    """`python src/main.py atas listar|ver|aprovar|destinatarios|reenviar|rejeitar|excluir ...`."""
     args = _criar_parser_atas().parse_args(argumentos)
     executar = {
         "listar": _atas_listar,
         "ver": _atas_ver,
         "aprovar": _atas_aprovar,
+        "destinatarios": _atas_destinatarios,
+        "reenviar": _atas_reenviar,
         "rejeitar": _atas_rejeitar,
         "excluir": _atas_excluir,
     }[args.comando]

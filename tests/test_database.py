@@ -35,6 +35,8 @@ def test_inicializar_banco_cria_arquivo_e_tabela():
         "hash_transcricao", "tipo_reuniao", "resumo", "decisoes", "tarefas", "riscos", "perguntas_abertas",
         # Etapa 5a: revisão humana.
         "status_revisao", "revisada_em", "revisada_por", "motivo_rejeicao",
+        # Etapa 6c: destinatários da ata.
+        "destinatarios",
     }
 
 

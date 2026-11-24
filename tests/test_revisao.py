@@ -402,6 +402,10 @@ def cli(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(main, "avisar_vencimentos", lambda ids: None)
     monkeypatch.delenv("TRELLO_ENVIO_AUTOMATICO", raising=False)
+    # Etapa 6c: sem endereço de teste nada é enviado. Estes testes usam a
+    # compatibilidade: modo teste + o destinatário padrão antigo do workflow.
+    monkeypatch.setenv("AGENTEHT_EMAIL_TESTE", "teste@exemplo.com")
+    monkeypatch.setenv("AGENTEHT_EMAIL_PADRAO", "voce@exemplo.com")
     monkeypatch.setattr(sys, "argv", ["main.py", str(transcricao), "--html", "--trello"])
     return type("Cli", (), {"n8n": n8n, "trello": trello_envios, "saida": saida})
 

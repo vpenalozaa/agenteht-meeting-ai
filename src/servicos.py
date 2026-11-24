@@ -26,6 +26,7 @@ import anonimizacao
 import auditoria
 import database
 import demo
+import destinatarios as validacao
 import exportar_html
 import followup
 import notificacao
@@ -183,54 +184,118 @@ def _efeito_trello(relatorio: RelatorioEnvio) -> Efeito:
     return Efeito(True, f"{len(relatorio.criados)} cartão(ões) criados no Trello.")
 
 
-def aprovar_ata(ata_id: int, por: str | None = None, trello_ligado: bool = False) -> ResultadoAprovacao:
-    """Aprova o rascunho e executa as ações automáticas (como `atas aprovar`).
-
-    Fora do modo demonstração: grava o HTML sem a faixa, avisa o n8n
-    (e-mail), cria os cartões se `trello_ligado` ou TRELLO_ENVIO_AUTOMATICO=1
-    e leva ao Trello os prazos das tarefas que já tinham cartão. Cada falha
-    vira um Efeito com ok=False; a aprovação nunca é desfeita.
-    No modo demonstração, tudo isso é simulado.
-    """
-    registro = revisao.aprovar(ata_id, por)
-    trello_ligado = trello_ligado or _ligado(VAR_ENVIO_AUTOMATICO)
-
-    if modo_demo():
-        resultado = ResultadoAprovacao(
-            registro,
-            html=Efeito(True, "HTML gerado só na tela (modo demonstração: nenhum arquivo foi gravado).",
-                        simulado=True),
-            email=Efeito(True, "E-mail não enviado: modo demonstração (o n8n não é chamado).",
-                         simulado=True),
+def _exigir_confirmacao(registro: AtaRegistrada, producao: bool, confirmar_total: int | None) -> None:
+    """Produção exige confirmar quantas pessoas vão receber (o número atual da ata)."""
+    if not producao:
+        return
+    total = len(registro.destinatarios)
+    if total == 0:
+        raise ServicoError("A ata não tem destinatários: não há para quem enviar em produção.")
+    if confirmar_total != total:
+        raise ServicoError(
+            f"Confirme o envio aos destinatários reais: {total} pessoa(s) vão receber a ata."
         )
-        if trello_ligado:
-            resultado.trello = _efeito_trello(enviar_tarefas(ata_id=ata_id, simular=True))
-        return resultado
 
+
+def plano_de_envio(ata_id: int, producao: bool = False) -> notificacao.PlanoEnvio:
+    """O que aconteceria com o e-mail desta ata agora (nada é enviado)."""
+    registro = database.buscar_ata(ata_id)
+    return notificacao.planejar_envio(registro.destinatarios, registro.ata, producao)
+
+
+def _enviar_email(
+    registro: AtaRegistrada, producao: bool, origem: str, por: str | None = None
+) -> tuple[Efeito, Efeito]:
+    """(html, email): grava o HTML sem a faixa e avisa o n8n conforme o plano.
+    No modo demonstração, só simula (nenhum arquivo, nenhuma chamada)."""
+    plano = notificacao.planejar_envio(registro.destinatarios, registro.ata, producao)
+    if modo_demo():
+        simulacao = plano.descricao() if plano.enviar else plano.motivo
+        return (
+            Efeito(True, "HTML gerado só na tela (modo demonstração: nenhum arquivo foi gravado).",
+                   simulado=True),
+            Efeito(True, _limpo("E-mail não enviado: modo demonstração (o n8n não é chamado). "
+                                f"Simulação — {simulacao}"), simulado=True),
+        )
     try:
         arquivo = exportar_html.salvar_html(registro.ata, registro.arquivo_origem, privacidade.PASTA_SAIDA)
     except OSError as erro:
-        html = Efeito(False, _limpo(f"Não foi possível salvar o HTML: {erro}"))
-        email = Efeito(False, "E-mail não enviado: o HTML não foi salvo.")
-    else:
-        html = Efeito(True, f"HTML salvo em {arquivo.name}.")
-        aviso = notificacao.avisar_ata(arquivo.name, ata_id)
-        email = (
-            Efeito(True, "n8n notificado para o envio da ata por e-mail.")
-            if aviso.enviado
-            else Efeito(False, _limpo(f"E-mail não disparado: {aviso.motivo}."))
-        )
+        return (Efeito(False, _limpo(f"Não foi possível salvar o HTML: {erro}")),
+                Efeito(False, "E-mail não enviado: o HTML não foi salvo."))
+    html = Efeito(True, f"HTML salvo em {arquivo.name}.")
+    aviso = notificacao.avisar_ata(arquivo.name, registro.id, plano=plano, origem=origem, por=por)
+    if aviso.enviado:
+        return html, Efeito(True, _limpo(f"n8n notificado para o envio da ata. {plano.descricao()}"))
+    if not plano.enviar:
+        return html, Efeito(False, _limpo(plano.motivo or "E-mail não enviado."))
+    return html, Efeito(False, _limpo(f"E-mail não disparado: {aviso.motivo}."))
+
+
+def _acoes_da_aprovacao(
+    registro: AtaRegistrada, trello_ligado: bool, producao: bool, por: str | None
+) -> ResultadoAprovacao:
+    trello_ligado = trello_ligado or _ligado(VAR_ENVIO_AUTOMATICO)
+    html, email = _enviar_email(registro, producao, "aprovacao", por)
     resultado = ResultadoAprovacao(registro, html=html, email=email)
+    if modo_demo():
+        if trello_ligado:
+            resultado.trello = _efeito_trello(enviar_tarefas(ata_id=registro.id, simular=True))
+        return resultado
     if trello_ligado:
         try:
-            resultado.trello = _efeito_trello(enviar_tarefas(ata_id=ata_id))
+            resultado.trello = _efeito_trello(enviar_tarefas(ata_id=registro.id))
         except trello.TrelloError as erro:
             resultado.trello = Efeito(False, _limpo(f"Cartões não enviados: {erro}"))
-    if ids := database.tarefas_com_cartao_e_prazo(ata_id):
+    if ids := database.tarefas_com_cartao_e_prazo(registro.id):
         resultado.vencimentos = [
             Efeito(r.feito, _limpo(r.mensagem)) for r in atualizar_vencimentos(ids)
         ]
     return resultado
+
+
+def aprovar_ata(
+    ata_id: int,
+    por: str | None = None,
+    trello_ligado: bool = False,
+    producao: bool = False,
+    confirmar_total: int | None = None,
+) -> ResultadoAprovacao:
+    """Aprova o rascunho e executa as ações automáticas (como `atas aprovar`).
+
+    Fora do modo demonstração: grava o HTML sem a faixa, avisa o n8n
+    (e-mail: modo teste, ou produção com `producao` e `confirmar_total`
+    igual ao número de destinatários), cria os cartões se `trello_ligado`
+    ou TRELLO_ENVIO_AUTOMATICO=1 e leva ao Trello os prazos das tarefas que
+    já tinham cartão. Cada falha vira um Efeito com ok=False; a aprovação
+    nunca é desfeita. No modo demonstração, tudo isso é simulado.
+    """
+    _exigir_confirmacao(database.buscar_ata(ata_id), producao, confirmar_total)
+    registro = revisao.aprovar(ata_id, por)
+    return _acoes_da_aprovacao(registro, trello_ligado, producao, por)
+
+
+def reenviar_email(
+    ata_id: int, producao: bool = False, confirmar_total: int | None = None, por: str | None = None
+) -> Efeito:
+    """Envia de novo o e-mail de uma ata aprovada, com as mesmas regras do envio
+    normal (modo teste, produção com confirmação, simulação na demonstração).
+    Auditado com origem "reenvio"."""
+    registro = database.buscar_ata(ata_id)
+    if registro.status_revisao != database.REVISAO_APROVADA:
+        raise ServicoError(f"Só uma ata aprovada pode ter o e-mail reenviado (a #{ata_id} está "
+                           f"{registro.status_revisao}).")
+    _exigir_confirmacao(registro, producao, confirmar_total)
+    por = (por or "").strip() or revisao.revisor_padrao()
+    _, email = _enviar_email(registro, producao, "reenvio", por)
+    return email
+
+
+def definir_destinatarios(ata_id: int, texto, por: str | None = None) -> AtaRegistrada:
+    """Edição dos destinatários de um rascunho (validados e auditados)."""
+    try:
+        return revisao.definir_destinatarios(ata_id, texto, por)
+    except validacao.DestinatariosError as erro:
+        raise ServicoError(str(erro)) from None
 
 
 @dataclass
@@ -418,6 +483,12 @@ def configuracao_segura() -> list[ItemConfiguracao]:
     url = notificacao.url_do_webhook()
     item("n8n", "Webhook da ata", "padrão (local)" if url == notificacao.N8N_WEBHOOK_URL_PADRAO
          else "personalizado")
+    envio = notificacao.carregar_config()
+    item("E-mail da ata", "Endereço de teste (modo teste)",
+         f"{followup.mascarar_email(envio.email_teste)} ({envio.variavel_teste})"
+         if envio.email_teste else "não definido (nada é enviado sem a opção de produção)")
+    item("E-mail da ata", "Destinatário padrão antigo (só em modo teste)",
+         followup.mascarar_email(envio.email_padrao) if envio.email_padrao else "não definido")
     try:
         fu = followup.carregar_config()
         item("Follow-up", "E-mail de teste", followup.mascarar_email(fu.email_teste) if fu.email_teste else "não definido")
@@ -462,6 +533,8 @@ class ResultadoAnalise:
     ata_id: int | None
     status_revisao: str | None
     avisos: list[str] = field(default_factory=list)
+    destinatarios: list[str] = field(default_factory=list)
+    aprovacao: ResultadoAprovacao | None = None
 
 
 def mensagem_de_erro_da_analise(erro: Exception) -> str:
@@ -486,15 +559,37 @@ def analisar_arquivo(
     conteudo: bytes,
     data_reuniao: date | None = None,
     anonimizar: bool = False,
+    destinatarios: str | list[str] | None = None,
+    aprovar_e_enviar: bool = False,
+    producao: bool = False,
+    confirmar_total: int | None = None,
+    por: str | None = None,
 ) -> ResultadoAnalise:
     """Mesmo fluxo da CLI para um arquivo enviado pela interface: .txt, Teams
     (.vtt/.docx) ou gravação (transcrita pelo Gemini). Gasta cota da API.
     Bloqueado no modo demonstração. Erros previsíveis viram ServicoError com
-    mensagem clara."""
+    mensagem clara.
+
+    `destinatarios` (texto ou lista) é validado antes de chamar o Gemini e
+    gravado na ata. Com `aprovar_e_enviar` (desligado por padrão), o
+    rascunho é aprovado sem revisão humana (auditado) e o e-mail sai com as
+    regras de sempre: modo teste, ou produção com `producao` e
+    `confirmar_total` igual ao número de destinatários.
+    """
     if modo_demo():
         raise OperacaoBloqueadaError(
             "Nova análise desabilitada no modo demonstração: ela chama o Gemini."
         )
+    try:
+        emails = validacao.validar(destinatarios)
+    except validacao.DestinatariosError as erro:
+        raise ServicoError(str(erro)) from None
+    if aprovar_e_enviar and producao:
+        if not emails:
+            raise ServicoError("Sem destinatários não há para quem enviar em produção.")
+        if confirmar_total != len(emails):
+            raise ServicoError(f"Confirme o envio aos destinatários reais: {len(emails)} "
+                               "pessoa(s) vão receber a ata.")
     # Importados aqui: carregam o SDK de agentes e o cliente do Gemini.
     from agent import AgenteError, analisar_reuniao
     from importar_teams import importar_transcricao
@@ -532,4 +627,22 @@ def analisar_arquivo(
         raise ServicoError(mensagem_de_erro_da_analise(erro)) from None
     situacao = database.situacao_da_transcricao(transcricao)
     ata_id, status = situacao if situacao else (None, None)
-    return ResultadoAnalise(ata, ata_id, status, avisos)
+    resultado = ResultadoAnalise(ata, ata_id, status, avisos, emails)
+    if ata_id is None:
+        return resultado
+    if emails:
+        try:
+            revisao.definir_destinatarios(ata_id, emails, por, na_criacao=True)
+        except database.RevisaoError as erro:
+            resultado.avisos.append(_limpo(f"Destinatários não gravados: {erro}"))
+    if aprovar_e_enviar:
+        if status == database.REVISAO_RASCUNHO:
+            registro = revisao.aprovar_sem_revisao(ata_id, por)
+            resultado.status_revisao = registro.status_revisao
+            resultado.aprovacao = _acoes_da_aprovacao(registro, False, producao, por)
+        else:
+            resultado.avisos.append(
+                f"A ata #{ata_id} não era rascunho ({status}): não foi aprovada de novo nem "
+                "enviada. Para mandar o e-mail outra vez, use 'Reenviar e-mail' na página Atas."
+            )
+    return resultado

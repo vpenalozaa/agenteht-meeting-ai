@@ -388,6 +388,10 @@ def gerar(caminho: Path | None = None, hoje: date | None = None) -> ResumoDemo:
                 _ata(modelo, hoje), modelo.arquivo, transcricao=_transcricao(modelo),
                 revisao=True, ao_gravar=revisao.auditar_gravacao,
             )
+            # Destinatários fictícios (@exemplo.com), gravados ainda no rascunho.
+            revisao.definir_destinatarios(
+                ata_id, list(RESPONSAVEIS_DEMO.values())[:3], REVISORA, na_criacao=True
+            )
             tarefas = [t for t in database.listar_tarefas() if t.ata_id == ata_id]
             tarefas.sort(key=lambda t: t.id)
             for registro, modelo_tarefa in zip(tarefas, modelo.tarefas):

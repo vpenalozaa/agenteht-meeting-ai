@@ -247,3 +247,78 @@ def test_sem_demo_o_painel_abre_com_o_banco_vazio():
     at = AppTest.from_file(APP, default_timeout=TEMPO).run()
     assert not at.exception
     assert {m.label: m.value for m in at.metric}["📝 Rascunho"] == "0"
+
+
+# ── Etapa 6c: destinatários ───────────────────────────────────────────────
+
+
+def _checkbox(at, rotulo):
+    return next(c for c in at.checkbox if c.label.startswith(rotulo))
+
+
+def test_atas_mostra_e_edita_os_destinatarios_do_rascunho(app):
+    rascunho = servicos.listar_atas("rascunho")[0]
+    _abrir_ata(app, rascunho.id)
+    textos = _textos(app)
+    assert "Destinatários (3)" in textos and rascunho.destinatarios[0] in textos
+
+    campo = next(t for t in app.text_area if t.label == "Enviar a ata para")
+    campo.set_value("nova.pessoa@exemplo.com; outra.pessoa@exemplo.com").run()
+    assert "2 destinatário(s) válido(s)" in _textos(app)
+    _botao(app, "💾 Salvar destinatários").click().run()
+
+    assert not app.exception
+    assert database.buscar_ata(rascunho.id).destinatarios == (
+        "nova.pessoa@exemplo.com", "outra.pessoa@exemplo.com")
+
+
+def test_atas_destinatario_invalido_bloqueia_o_salvamento(app):
+    rascunho = servicos.listar_atas("rascunho")[0]
+    _abrir_ata(app, rascunho.id)
+    next(t for t in app.text_area if t.label == "Enviar a ata para").set_value("sem-arroba").run()
+    assert "inválido" in _textos(app)
+    assert _botao(app, "💾 Salvar destinatários").disabled
+
+
+def test_aprovar_em_producao_exige_a_confirmacao(app):
+    rascunho = servicos.listar_atas("rascunho")[0].id
+    _abrir_ata(app, rascunho)
+    _checkbox(app, "Enviar aos destinatários reais").check()
+    _botao(app, "✅ Aprovar").click().run()
+    assert "Marque a confirmação: 3 pessoa(s)" in _textos(app)
+    assert database.buscar_ata(rascunho).status_revisao == "rascunho"
+
+    _checkbox(app, "Enviar aos destinatários reais").check()
+    _checkbox(app, "Confirmo: 3 pessoa(s)").check()
+    _botao(app, "✅ Aprovar").click().run()
+    textos = _textos(app)
+    assert database.buscar_ata(rascunho).status_revisao == "aprovada"
+    assert "E-mail não enviado: modo demonstração" in textos and "Produção: 3" in textos
+
+
+def test_reenviar_email_de_ata_aprovada_na_demo(app):
+    aprovada = servicos.listar_atas("aprovada")[0].id
+    _abrir_ata(app, aprovada)
+    assert not any(t.label == "Enviar a ata para" for t in app.text_area)  # só no rascunho
+    _botao(app, "📨 Reenviar e-mail").click().run()
+    assert "modo demonstração" in _textos(app)
+    # Na demo nada chega ao n8n nem vira evento de envio.
+    eventos = {r.evento for r in servicos.listar_auditoria(limite=None)}
+    assert not eventos & {"email_ata_enviado", "email_ata_falhou", "email_ata_nao_enviado"}
+
+
+def test_nova_reuniao_tem_destinatarios_e_aprovacao_automatica_desligada():
+    at = AppTest.from_file(APP, default_timeout=TEMPO).run()
+    _ir(at, "🎙️ Nova reunião")
+    campo = next(t for t in at.text_area if t.label == "Enviar a ata para")
+    assert not _checkbox(at, "Aprovar e enviar automaticamente").value
+
+    campo.set_value("ana@exemplo.com, bruno@exemplo.com\nANA@exemplo.com").run()
+    assert "2 destinatário(s) válido(s) reconhecido(s) (1 repetido(s) ignorado(s))" in _textos(at)
+
+    _checkbox(at, "Aprovar e enviar automaticamente").check().run()
+    assert "sem conferência humana" in _textos(at)
+    assert not _checkbox(at, "Enviar aos destinatários reais").value
+
+    next(t for t in at.text_area if t.label == "Enviar a ata para").set_value("ana@").run()
+    assert "inválido" in _textos(at) and _botao(at, "Analisar").disabled

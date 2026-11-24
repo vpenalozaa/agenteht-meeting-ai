@@ -6,7 +6,7 @@
 - As pastas de transcrições, de saída (HTML) e o arquivo de termos sensíveis
   também são temporários: limpar-dados e atas excluir nunca tocam nos reais.
 - O .env real nunca é lido (revisão, anonimização, retenção, Trello,
-  follow-up e CLI). As variáveis de governança começam ausentes, e cada
+  follow-up, e-mail da ata e CLI). As variáveis de governança começam ausentes, e cada
   teste liga o que precisar.
 - Rede bloqueada: uma chamada HTTP de verdade (requests ou httpx) faz o teste falhar.
 - O modo demonstração (demo.ativar) é sempre desfeito no fim de cada teste.
@@ -40,6 +40,10 @@ _VARIAVEIS = (
     demo.VAR_DEMO,
     demo.VAR_DEMO_DB,
     servicos.VAR_ENVIO_AUTOMATICO,
+    notificacao.VAR_EMAIL_TESTE,
+    notificacao.VAR_EMAIL_TESTE_ALTERNATIVA,
+    notificacao.VAR_EMAIL_PADRAO,
+    "N8N_WEBHOOK_URL",
 )
 
 
