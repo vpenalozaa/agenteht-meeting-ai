@@ -19,6 +19,11 @@ participantes e termos sensíveis viram marcadores), os dados antigos são
 pedido do titular. O que sai da máquina, para quem, os riscos e as
 considerações sobre a LGPD estão em [`docs/GOVERNANCA.md`](docs/GOVERNANCA.md).
 
+Interface web: além da linha de comando, há uma **interface local em
+Streamlit**, com painel, revisão de atas, quadro de tarefas, auditoria e
+configuração, e um **modo demonstração** com dados 100% fictícios e nenhuma
+chamada externa. Veja [Interface web](#interface-web).
+
 Veja uma ata gerada a partir de uma reunião fictícia em
 [`docs/exemplo_ata.html`](docs/exemplo_ata.html) (baixe e abra no navegador).
 
@@ -70,6 +75,20 @@ flowchart LR
     LIMPAR -->|"expurga"| TRANS
     EXCLUIR["CLI: atas excluir --confirmar<br/>(direito de exclusão)"] -->|"apaga ata e tarefas"| DB
     EXCLUIR -->|"arquiva cartões"| TRELLO
+```
+
+A interface web e a CLI usam a mesma camada de serviços; nenhuma regra de
+negócio fica na interface:
+
+```mermaid
+flowchart LR
+    UI["Interface web<br/>Streamlit · 127.0.0.1"] --> SERV["servicos.py<br/>(funções que devolvem dados)"]
+    CLI["CLI<br/>python src/main.py"] --> SERV
+    CLI --> NUCLEO
+    SERV --> NUCLEO["Núcleo<br/>database · revisao · privacidade<br/>followup · auditoria · integracao_trello<br/>notificacao · agent"]
+    NUCLEO --> DB[("SQLite<br/>uma conexão por operação")]
+    DEMO["Modo demonstração<br/>data/demo/demo.db"] -. "troca o banco e<br/>bloqueia a rede" .-> SERV
+    NUCLEO -->|"fora da demonstração"| EXT["Gemini · Trello · n8n"]
 ```
 
 Só tarefas de **atas aprovadas** entram no Trello, no follow-up e na busca
@@ -162,22 +181,24 @@ no histórico (memória do agente).
 | Validação de dados | Pydantic |
 | Configuração | python-dotenv |
 | Integrações HTTP (n8n, Trello) | requests |
+| Interface web | Streamlit (gráficos nativos, `AppTest` nos testes) |
 | Testes | pytest |
 
 ## Estrutura
 
 ```
 AgenteHT/
-├── src/            # código principal do agente
+├── src/            # código principal do agente (src/interface/: interface web)
 ├── samples/        # transcrições de exemplo para teste
 ├── tests/          # testes automatizados
 ├── n8n/            # workflows do n8n: envio da ata e cobrança de tarefas vencidas
 ├── config/         # exemplos de responsaveis.json e termos_sensiveis.txt (os reais ficam fora do git)
-├── scripts/        # agendar_followup.ps1 (Agendador de Tarefas do Windows)
-├── docs/           # GOVERNANCA.md (fluxo de dados, controles, LGPD) e exemplo de ata (reunião fictícia)
+├── scripts/        # agendar_followup.ps1 e gerar_dados_demo.py (banco de demonstração)
+├── .streamlit/     # config.toml da interface: só 127.0.0.1, sem telemetria, tema NovaSec IA
+├── docs/           # GOVERNANCA.md (fluxo de dados, controles, LGPD), exemplo de ata e img/ (prints da interface)
 ├── assets/         # logo usada na ata em HTML
 ├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
-├── data/           # agenteht.db (atas, tarefas, auditoria), backups e logs (fora do controle de versão)
+├── data/           # agenteht.db (atas, tarefas, auditoria), backups, logs e demo/ (fora do controle de versão)
 ├── requirements.txt
 ├── .env.example    # modelo de variáveis de ambiente
 └── README.md
@@ -333,7 +354,14 @@ copy .env.example .env
 
     Veja [Privacidade](#privacidade-anonimização-retenção-e-exclusão).
 
-12. **Rode os testes**:
+12. **Abra a interface web** (opcional; veja [Interface web](#interface-web)):
+
+    ```powershell
+    python src/main.py interface --demo   # dados fictícios, sem chamadas externas
+    python src/main.py interface          # seus dados
+    ```
+
+13. **Rode os testes**:
 
    ```powershell
    python -m pytest tests
@@ -991,6 +1019,85 @@ O backup feito antes da exclusão ainda contém a ata até sair pelo
 enviados não voltam. Veja os detalhes em
 [`docs/GOVERNANCA.md`](docs/GOVERNANCA.md).
 
+## Interface web
+
+Uma interface local em Streamlit para operar o AgenteHT sem linha de comando.
+Ela usa a camada de serviços (`src/servicos.py`), a mesma que a CLI usa em
+`tarefas status`. Nenhuma regra de negócio fica nas páginas.
+
+```powershell
+python src/main.py interface               # http://127.0.0.1:8501, com os seus dados
+python src/main.py interface --demo        # modo demonstração
+python src/main.py interface --porta 8600  # outra porta
+streamlit run src/interface/app.py         # equivalente (usa .streamlit/config.toml)
+```
+
+Ela só escuta em `127.0.0.1` e a telemetria do Streamlit fica desligada
+(`browser.gatherUsageStats = false`). A identidade é a da NovaSec IA: logo de
+`assets/logo.png` e o mesmo azul do HTML das atas.
+
+### Páginas
+
+| Página | O que faz |
+| --- | --- |
+| **Painel** | KPIs de atas por revisão e de tarefas (pendentes, em andamento, concluídas, vencidas), gráficos de tarefas por status, por responsável e vencidas por dias de atraso, e as últimas atividades da auditoria |
+| **Nova reunião** | Envio de `.txt`, `.vtt`, `.docx`, áudio ou vídeo, com a data da reunião e a opção de anonimizar. Avisa que gasta cota e que áudio/vídeo não é anonimizável. Analisa com indicador de progresso, traduz os erros comuns (cota, 503, texto que não é reunião) e mostra o rascunho |
+| **Atas** | Lista com filtro por revisão e a ata completa, com download do HTML. Permite aprovar (com o resultado do e-mail e dos cartões), rejeitar (motivo obrigatório) e excluir (é preciso marcar a confirmação e digitar o número da ata) |
+| **Tarefas** | Quadro por status (A fazer, Em andamento, Concluído) e tabela com filtros (status, responsável, vencidas, ata). Muda o status levando ao Trello o cartão da tarefa. Mostra o link do cartão e marca as tarefas de atas em rascunho. Tem um botão **Simular follow-up** (e-mails mascarados, nada é enviado) |
+| **Auditoria** | Eventos com filtro e o botão **Verificar integridade**, que mostra o último hash para guardar fora da máquina. A tabela não tem conteúdo de reuniões |
+| **Configuração e governança** | Estado da configuração só como sim/não, contagens e e-mails mascarados, os controles (revisão, anonimização, retenção), a simulação da limpeza e o `docs/GOVERNANCA.md` |
+
+### Modo demonstração
+
+Para mostrar o projeto sem expor dados reais:
+
+```powershell
+python src/main.py demo               # (re)gera data/demo/demo.db
+python scripts/gerar_dados_demo.py    # o mesmo, como script
+python src/main.py interface --demo   # gera, se faltar, e abre a interface
+```
+
+- **Dados:** 6 atas fictícias (3 aprovadas, 2 rascunhos e 1 rejeitada), 25
+  tarefas em todos os status (com vencidas), responsáveis inventados com
+  e-mails `@exemplo.com`, riscos de severidades diversas, cartões de exemplo
+  do Trello e uma cadeia de auditoria real, gerada pelos próprios módulos.
+  Gerar de novo recria o mesmo conjunto.
+- **Pasta própria:** tudo fica em `data/demo/` (banco, backups, logs,
+  responsáveis), sem tocar em `data/agenteht.db`, `output/`, `transcricoes/`
+  ou `config/`.
+- **Nada sai da máquina:**
+  - qualquer requisição HTTP do processo (Trello, n8n, Gemini) é bloqueada;
+  - aprovar, mudar status, rejeitar e excluir mostram o resultado simulado
+    de e-mail e cartões;
+  - a página **Nova reunião** fica desabilitada, com a explicação.
+- **Aviso na tela:** uma faixa fixa "MODO DEMONSTRAÇÃO — dados fictícios"
+  fica no topo de todas as páginas.
+- **Ativação:** `AGENTEHT_DEMO=1` no ambiente ou `interface --demo`.
+
+Os prints da interface ficam em [`docs/img/`](docs/img/).
+
+### Robustez
+
+- **SQLite:** cada operação abre e fecha a própria conexão, então as threads
+  do Streamlit nunca compartilham uma conexão.
+- **Cache:** só as leituras usam cache, com o caminho do banco na chave, e o
+  cache é limpo depois de qualquer alteração.
+- **Estado da sessão:** guarda só confirmações e mensagens já sanitizadas
+  (e-mails mascarados, chaves e tokens removidos).
+- **Erros:** passam pela mesma sanitização antes de aparecer na tela.
+
+### Limitações da interface
+
+- **Sem login nem controle de acesso:** é para uso local, por uma pessoa, na
+  própria máquina (`127.0.0.1`). Não exponha a porta na rede.
+- **Ações só pela CLI:** o envio real do follow-up (`followup`) e a limpeza
+  real de dados (`limpar-dados --aplicar`). A interface só simula as duas.
+- **Diagramas:** os diagramas Mermaid do `GOVERNANCA.md` não são desenhados
+  na página de configuração; abra o arquivo no GitHub.
+- **Uma pessoa por vez:** duas abas aprovando a mesma ata ao mesmo tempo
+  recebem um erro claro ("já está aprovada"), mas não há bloqueio otimista
+  entre abas.
+
 ## Limitações conhecidas
 
 - **Similaridade não é semântica:** a correspondência de tarefas compara
@@ -1028,6 +1135,8 @@ enviados não voltam. Veja os detalhes em
   tarefas canceladas pela rejeição continuam canceladas (a reanálise nunca
   muda status de tarefa). Reabra as que valerem com `tarefas status ID
   pendente`.
+- **Interface sem login:** a interface web é só local (`127.0.0.1`) e não
+  tem autenticação. Veja [Limitações da interface](#limitações-da-interface).
 - **Microsoft Graph ainda não integrado:** o agente não busca as
   transcrições direto do Teams. A integração via Graph API depende de
   permissões de administrador no Microsoft 365; até lá, a transcrição é
@@ -1077,6 +1186,8 @@ enviados não voltam. Veja os detalhes em
   - ✅ Anonimização antes do envio ao Gemini, retenção (`limpar-dados`),
     exclusão a pedido do titular e documento de governança
     ([`docs/GOVERNANCA.md`](docs/GOVERNANCA.md)). *(concluída)*
+  - ✅ Interface web local (Streamlit) com camada de serviços e modo
+    demonstração com dados fictícios. *(concluída)*
 
 > Status atual: **Fase 4 em andamento — importação de transcrições do Teams
 > (`.vtt` e `.docx`) concluída; integração via Graph API pendente.**

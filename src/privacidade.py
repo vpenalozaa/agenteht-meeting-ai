@@ -245,12 +245,14 @@ def caminho_backup_exclusao(ata_id: int, momento: datetime | None = None) -> Pat
     return pasta_backups() / nome
 
 
-def excluir_ata(ata_id: int, confirmar: bool = False) -> ResultadoExclusao:
+def excluir_ata(ata_id: int, confirmar: bool = False, arquivar=None) -> ResultadoExclusao:
     """Sem `confirmar`, só diz o que seria apagado. Com `confirmar`: backup,
     exclusão no banco, cartões arquivados, arquivos apagados e auditoria.
 
     O banco vem primeiro (é a fonte da verdade): se o Trello ou um arquivo
-    falhar depois, a ata já foi excluída e a falha vira aviso.
+    falhar depois, a ata já foi excluída e a falha vira aviso. `arquivar`
+    troca a função que arquiva os cartões (o modo demonstração passa uma
+    simulação); o padrão é `integracao_trello.arquivar_cartoes`.
     """
     resultado = planejar_exclusao(ata_id)
     if not confirmar:
@@ -264,7 +266,7 @@ def excluir_ata(ata_id: int, confirmar: bool = False) -> ResultadoExclusao:
     cartoes = [(tarefa_id, card) for tarefa_id, card in apagadas if card]
     resultado.cartoes = [card for _, card in cartoes]
     if cartoes:
-        resultado.cartoes_arquivados, avisos = arquivar_cartoes(cartoes)
+        resultado.cartoes_arquivados, avisos = (arquivar or arquivar_cartoes)(cartoes)
         resultado.avisos += avisos
 
     for lista in (resultado.htmls, resultado.transcricoes):

@@ -48,12 +48,18 @@ Privacidade (retenção e exclusão):
     python src/main.py limpar-dados                   # só simula
     python src/main.py limpar-dados --aplicar         # apaga o que passou do prazo
     python src/main.py atas excluir 12 --confirmar    # apaga a ata a pedido do titular
+
+Interface web (Streamlit, só em 127.0.0.1) e modo demonstração:
+    python src/main.py interface                      # dados reais
+    python src/main.py interface --demo               # dados fictícios, sem chamadas externas
+    python src/main.py demo                           # (re)gera data/demo/demo.db
 """
 
 import argparse
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -64,8 +70,11 @@ from dotenv import load_dotenv
 from agent import AgenteError, analisar_reuniao
 import anonimizacao
 import auditoria
+import demo
+import notificacao
 import privacidade
 import revisao
+import servicos
 import trello
 from database import (
     REVISAO_APROVADA,
@@ -104,12 +113,9 @@ LARGURA = 72
 
 _RAIZ = Path(__file__).resolve().parent.parent
 
-# Webhook do fluxo do n8n que envia a ata por e-mail. O n8n lê o arquivo da
-# sua pasta /files, por isso só o nome do arquivo é enviado. A URL pode ser
-# trocada pela variável N8N_WEBHOOK_URL no .env; o padrão usa 127.0.0.1 porque
-# no Windows "localhost" pode demorar a resolver e estourar o timeout.
-N8N_WEBHOOK_URL_PADRAO = "http://127.0.0.1:5678/webhook/nova-ata"
-N8N_TIMEOUT_SEGUNDOS = 15
+# Webhook do fluxo do n8n que envia a ata por e-mail (veja notificacao.py).
+N8N_WEBHOOK_URL_PADRAO = notificacao.N8N_WEBHOOK_URL_PADRAO
+N8N_TIMEOUT_SEGUNDOS = notificacao.N8N_TIMEOUT_SEGUNDOS
 
 
 def _preparar_terminal() -> None:
@@ -195,6 +201,8 @@ COMANDO_FOLLOWUP = "followup"
 COMANDO_ATAS = "atas"
 COMANDO_AUDITORIA = "auditoria"
 COMANDO_LIMPAR = "limpar-dados"
+COMANDO_INTERFACE = "interface"
+COMANDO_DEMO = "demo"
 
 # Liga o envio ao Trello depois de gerar cada ata (o mesmo que --trello).
 VAR_ENVIO_AUTOMATICO = "TRELLO_ENVIO_AUTOMATICO"
@@ -249,7 +257,8 @@ def _criar_parser() -> argparse.ArgumentParser:
             f"Para cobrar tarefas vencidas: python src/main.py {COMANDO_FOLLOWUP} --help. "
             f"Para revisar atas: python src/main.py {COMANDO_ATAS} --help. "
             f"Para a auditoria: python src/main.py {COMANDO_AUDITORIA} --help. "
-            f"Para expurgar dados antigos: python src/main.py {COMANDO_LIMPAR} --help"
+            f"Para expurgar dados antigos: python src/main.py {COMANDO_LIMPAR} --help. "
+            f"Para a interface web: python src/main.py {COMANDO_INTERFACE} --help"
         ),
     )
     # Títulos dos grupos na ajuda; o argparse não tem parâmetro público para isso.
@@ -354,14 +363,7 @@ def _url_do_webhook() -> str:
 
 
 def _motivo_da_falha(erro: requests.RequestException, url: str) -> str:
-    # Timeout vem antes: o timeout de conexão também é um ConnectionError.
-    if isinstance(erro, requests.Timeout):
-        return f"o n8n não respondeu em {N8N_TIMEOUT_SEGUNDOS} segundos"
-    if isinstance(erro, requests.ConnectionError):
-        return f"não houve conexão com {url} (o n8n está rodando?)"
-    if isinstance(erro, requests.HTTPError) and erro.response is not None:
-        return f"o n8n respondeu com o erro HTTP {erro.response.status_code}"
-    return str(erro)
+    return notificacao.motivo_da_falha(erro, url)
 
 
 def notificar_n8n(nome_arquivo: str, ata_id: int | None = None) -> bool:
@@ -371,28 +373,15 @@ def notificar_n8n(nome_arquivo: str, ata_id: int | None = None) -> bool:
     e-mail automático deixa de ser disparado. O resultado vai para a
     auditoria (só o nome do arquivo e o motivo da falha).
     """
-    url = _url_do_webhook()
-    try:
-        resposta = requests.post(
-            url, json={"arquivo": nome_arquivo}, timeout=N8N_TIMEOUT_SEGUNDOS
-        )
-        resposta.raise_for_status()
-    except requests.RequestException as erro:
-        motivo = _motivo_da_falha(erro, url)
+    resultado = notificacao.avisar_ata(nome_arquivo, ata_id, url=_url_do_webhook())
+    if not resultado.enviado:
         print(
-            f"⚠️  Não foi possível notificar o n8n: {motivo}. "
+            f"⚠️  Não foi possível notificar o n8n: {resultado.motivo}. "
             "A ata foi salva normalmente, mas o e-mail automático não foi disparado.",
             file=sys.stderr,
         )
-        auditoria.registrar(
-            auditoria.EMAIL_ATA_FALHOU, "ata", ata_id,
-            {"arquivo": nome_arquivo, "via": "n8n", "erro": motivo},
-        )
         return False
     print("📨  n8n notificado para o envio da ata por e-mail.")
-    auditoria.registrar(
-        auditoria.EMAIL_ATA_ENVIADO, "ata", ata_id, {"arquivo": nome_arquivo, "via": "n8n"}
-    )
     return True
 
 
@@ -422,6 +411,10 @@ def main() -> int:
         return comando_auditoria(sys.argv[2:])
     if _eh_comando(sys.argv[1:], COMANDO_LIMPAR):
         return comando_limpar_dados(sys.argv[2:])
+    if _eh_comando(sys.argv[1:], COMANDO_INTERFACE):
+        return comando_interface(sys.argv[2:])
+    if _eh_comando(sys.argv[1:], COMANDO_DEMO):
+        return comando_demo(sys.argv[2:])
 
     args = _criar_parser().parse_args()
 
@@ -671,22 +664,17 @@ def _listar(args: argparse.Namespace) -> int:
 
 
 def _mudar_status(args: argparse.Namespace) -> int:
-    anterior = buscar_tarefa(args.id).status
-    tarefa = atualizar_status(args.id, args.novo_status)
-    print(f"✔️  Tarefa #{tarefa.id}: {anterior} → {tarefa.status}")
-    auditoria.registrar(
-        auditoria.TAREFA_STATUS_ALTERADO, "tarefa", tarefa.id,
-        {"de": str(anterior), "para": str(tarefa.status), "origem": "cli",
-         "ata_id": tarefa.ata_id},
-    )
+    # Grava, audita e leva ao Trello (servicos.py); o status local já foi
+    # gravado quando o Trello é chamado, e falha ali é só aviso.
+    resultado = servicos.mudar_status_tarefa(args.id, args.novo_status, origem="cli")
+    tarefa = resultado.tarefa
+    print(f"✔️  Tarefa #{tarefa.id}: {resultado.anterior} → {tarefa.status}")
     imprimir_tarefa(tarefa, _hoje())
-    # O status local já foi gravado; o Trello só acompanha, e falha ali é aviso.
-    sincronizacao = sincronizar_status(tarefa)
-    if sincronizacao is not None:
-        if sincronizacao.feito:
-            print(f"🔄  Trello: {sincronizacao.mensagem}.")
+    if resultado.trello is not None:
+        if resultado.trello.ok:
+            print(f"🔄  Trello: {resultado.trello.mensagem}.")
         else:
-            print(f"⚠️  {sincronizacao.mensagem}", file=sys.stderr)
+            print(f"⚠️  {resultado.trello.mensagem}", file=sys.stderr)
     return 0
 
 
@@ -1541,6 +1529,101 @@ def comando_limpar_dados(argumentos: list[str]) -> int:
         return 1
     imprimir_relatorio_expurgo(relatorio)
     return 1 if relatorio.falhas else 0
+
+
+
+# ── Interface web e modo demonstração ─────────────────────────────────────
+
+APP_INTERFACE = _RAIZ / "src" / "interface" / "app.py"
+ENDERECO_INTERFACE = "127.0.0.1"
+
+
+def _porta(texto: str) -> int:
+    if not texto.isdigit() or not 1024 <= int(texto) <= 65535:
+        raise argparse.ArgumentTypeError(f"porta inválida: '{texto}' (use 1024 a 65535)")
+    return int(texto)
+
+
+def _criar_parser_interface() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog=f"python src/main.py {COMANDO_INTERFACE}",
+        description=(
+            "Abre a interface web do AgenteHT no navegador (Streamlit), só em "
+            f"{ENDERECO_INTERFACE} e sem telemetria. Com --demo, usa o banco de "
+            "demonstração (dados fictícios) e bloqueia Gemini, Trello, n8n e e-mail."
+        ),
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    parser._optionals.title = "Opções"
+    parser.add_argument("--demo", action="store_true", help="modo demonstração (dados fictícios)")
+    parser.add_argument("--porta", type=_porta, default=8501, metavar="N", help="porta local (padrão 8501)")
+    _ajuda(parser)
+    return parser
+
+
+def comando_interface(argumentos: list[str]) -> int:
+    """`python src/main.py interface [--demo] [--porta N]`."""
+    args = _criar_parser_interface().parse_args(argumentos)
+    ambiente = os.environ.copy()
+    if args.demo:
+        ambiente[demo.VAR_DEMO] = "1"
+        banco = demo.caminho_banco()
+        if not banco.is_file():
+            print(f"🧪  Gerando o banco de demonstração em {banco}...")
+            demo.gerar(banco)
+    comando = [
+        sys.executable, "-m", "streamlit", "run", str(APP_INTERFACE),
+        "--server.address", ENDERECO_INTERFACE,
+        "--server.port", str(args.porta),
+        "--browser.serverAddress", ENDERECO_INTERFACE,
+        "--browser.gatherUsageStats", "false",
+    ]
+    modo = " (modo demonstração)" if args.demo else ""
+    print(f"🌐  Abrindo a interface{modo} em http://{ENDERECO_INTERFACE}:{args.porta} (Ctrl+C encerra).")
+    try:
+        return subprocess.call(comando, cwd=_RAIZ, env=ambiente)
+    except KeyboardInterrupt:
+        return 0
+
+
+def _criar_parser_demo() -> argparse.ArgumentParser:
+    parser = _ParserPt(
+        prog=f"python src/main.py {COMANDO_DEMO}",
+        description=(
+            "(Re)gera o banco de demonstração com dados 100% fictícios: atas aprovadas, "
+            "rascunhos e uma rejeitada, tarefas em todos os status, cartões de exemplo e "
+            "auditoria real. Nunca toca no banco real."
+        ),
+        formatter_class=_FormatadorPt,
+        add_help=False,
+    )
+    parser._optionals.title = "Opções"
+    parser.add_argument("--caminho", type=Path, metavar="ARQUIVO",
+                        help=f"onde gravar (padrão: {demo.caminho_banco().relative_to(_RAIZ) if demo.caminho_banco().is_relative_to(_RAIZ) else demo.caminho_banco()})")
+    _ajuda(parser)
+    return parser
+
+
+def comando_demo(argumentos: list[str]) -> int:
+    """`python src/main.py demo [--caminho ARQUIVO]`."""
+    args = _criar_parser_demo().parse_args(argumentos)
+    try:
+        resumo = demo.gerar(args.caminho)
+    except (ValueError, OSError, sqlite3.Error) as erro:
+        print(f"❌  Não foi possível gerar a demonstração: {erro}", file=sys.stderr)
+        return 1
+    _titulo("🧪  BANCO DE DEMONSTRAÇÃO (dados fictícios)")
+    print(f"Arquivo: {resumo.caminho}")
+    print("Atas:    " + ", ".join(f"{n} {s}" for s, n in sorted(resumo.atas.items())))
+    print("Tarefas: " + ", ".join(f"{n} {s}" for s, n in sorted(resumo.tarefas.items()))
+          + f" ({resumo.vencidas} vencidas, {resumo.cartoes} com cartão de exemplo)")
+    integra = "íntegra" if resumo.auditoria_integra else "ADULTERADA"
+    print(f"Auditoria: {resumo.eventos_auditoria} evento(s), cadeia {integra}")
+    print()
+    print(f"Abra com: python src/main.py {COMANDO_INTERFACE} --demo")
+    print()
+    return 0
 
 
 if __name__ == "__main__":

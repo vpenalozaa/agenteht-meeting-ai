@@ -75,3 +75,6 @@ config/responsaveis.json
 # Termos sensíveis reais da anonimização (nomes de clientes, projetos...); só
 # o config/termos_sensiveis.exemplo.txt, com termos fictícios, é versionado
 config/termos_sensiveis.txt
+
+# Segredos do Streamlit (a interface não usa, mas nunca versionar)
+.streamlit/secrets.toml

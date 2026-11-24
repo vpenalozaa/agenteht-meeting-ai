@@ -1,0 +1,23 @@
+# Interface web do AgenteHT (streamlit run src/interface/app.py).
+# Só na máquina local e sem telemetria.
+
+[server]
+address = "127.0.0.1"
+headless = false
+runOnSave = false
+
+[browser]
+serverAddress = "127.0.0.1"
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+# Identidade NovaSec IA: azul tecnologia, igual ao HTML das atas.
+[theme]
+base = "light"
+primaryColor = "#0284c7"
+backgroundColor = "#f5f8fc"
+secondaryBackgroundColor = "#e6edf5"
+textColor = "#263241"
+font = "sans serif"
