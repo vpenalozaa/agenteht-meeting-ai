@@ -1,10 +1,13 @@
-"""Peças comuns das páginas: preparo (modo demonstração, tema, logo), cache
-de leitura, mensagens entre execuções e a exibição da ata.
+"""Peças comuns das páginas: preparo (modo demonstração, tema, cabeçalho),
+cache de leitura, mensagens entre execuções e a exibição da ata.
 
 Leituras passam por `ler()`, com st.cache_data e o caminho do banco na
 chave (o banco real e o de demonstração nunca se misturam). Toda alteração
 chama `apos_alteracao()`, que limpa o cache. Nenhum segredo vai para o
 estado da sessão: só ids, textos de confirmação e mensagens já sanitizadas.
+
+HTML só entra na página por `mostrar()`, com componentes de tema.py (que
+escapam todo texto vindo de dados).
 """
 
 from pathlib import Path
@@ -16,6 +19,7 @@ import auditoria
 import database
 import demo
 import servicos
+from interface import tema
 from models import Ata, StatusTarefa
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -29,25 +33,12 @@ ROTULO_STATUS = {
 }
 ROTULO_REVISAO = {"rascunho": "📝 Rascunho", "aprovada": "✅ Aprovada", "rejeitada": "🚫 Rejeitada"}
 
-_CSS = """
-<style>
-.faixa-demo {
-  position: sticky; top: 0; z-index: 999;
-  margin: -1rem 0 1rem; padding: .55rem 1rem;
-  background: #fdf0d5; border-bottom: 3px solid #d97706; color: #8a5a00;
-  font-weight: 700; letter-spacing: .06em; text-align: center; border-radius: 6px;
-}
-.marca { color: #0284c7; font-size: .8rem; font-weight: 700; letter-spacing: .14em; margin-bottom: -.4rem; }
-.cartao-tarefa { font-size: .92rem; line-height: 1.35; }
-.etiqueta { display: inline-block; padding: 0 .45rem; border-radius: 999px; font-size: .75rem; font-weight: 600; }
-.etiqueta.rascunho { background: #fdf0d5; color: #8a5a00; }
-.etiqueta.vencida { background: #fbe4e4; color: #a12b2b; }
-.etiqueta.alta { background: #fbe4e4; color: #a12b2b; }
-.etiqueta.media { background: #fdf0d5; color: #8a5a00; }
-.etiqueta.baixa { background: #e1f3e6; color: #24693d; }
-.etiqueta.neutra { background: #eceff3; color: #52606d; }
-</style>
-"""
+_ICONES_MENSAGEM = {"success": "✅", "info": "ℹ️", "warning": "⚠️", "error": "❌"}
+
+
+def mostrar(html_seguro: str) -> None:
+    """Renderiza HTML montado pelos componentes de tema.py (já escapado)."""
+    st.markdown(html_seguro, unsafe_allow_html=True)
 
 
 def preparar() -> None:
@@ -56,18 +47,31 @@ def preparar() -> None:
         banco = demo.ativar()
         if not banco.is_file():
             demo.gerar(banco)
-    st.markdown(_CSS, unsafe_allow_html=True)
+    st.html(tema.bloco_css())  # um único bloco <style>, só com CSS fixo do código
     if LOGO.is_file():
         st.logo(str(LOGO), size="large")
     if servicos.modo_demo():
-        st.markdown(f'<div class="faixa-demo">{demo.FAIXA}</div>', unsafe_allow_html=True)
+        mostrar(tema.faixa_demo(demo.FAIXA))
 
 
 def titulo(texto: str, legenda: str | None = None) -> None:
-    st.markdown('<p class="marca">NOVASEC IA · AGENTEHT</p>', unsafe_allow_html=True)
+    """Cabeçalho da página: logo, nome do produto e o título."""
+    mostrar(tema.cabecalho_app(texto))
     st.title(texto)
     if legenda:
         st.caption(legenda)
+
+
+def secao(titulo_secao: str, subtitulo: str | None = None, icone: str | None = None) -> None:
+    mostrar(tema.cabecalho_secao(titulo_secao, subtitulo, icone))
+
+
+def vazio(titulo_vazio: str, proximo_passo: str, icone: str = "📭") -> None:
+    mostrar(tema.estado_vazio(titulo_vazio, proximo_passo, icone))
+
+
+def rodape() -> None:
+    mostrar(tema.rodape(servicos.modo_demo()))
 
 
 # ── Cache de leituras ─────────────────────────────────────────────────────
@@ -97,60 +101,54 @@ def guardar_mensagens(chave: str, mensagens: list[tuple[str, str]]) -> None:
 
 def mostrar_mensagens(chave: str) -> None:
     for tipo, texto in st.session_state.pop(chave, []):
-        getattr(st, tipo)(texto)
+        getattr(st, tipo)(texto, icon=_ICONES_MENSAGEM.get(tipo))
 
 
 def mostrar_erro(erro: Exception) -> None:
-    st.error(auditoria.limpar_mensagem(str(erro)))
+    st.error(auditoria.limpar_mensagem(str(erro)), icon="❌")
 
 
 # ── Ata ───────────────────────────────────────────────────────────────────
 
 
-def _classe_severidade(severidade: str | None) -> str:
-    chave = database.normalizar(severidade or "").strip()
-    return chave if chave in {"alta", "media", "baixa"} else "neutra"
+def tabela_tarefas_da_ata(ata: Ata) -> pd.DataFrame:
+    return pd.DataFrame(
+        [{"Tarefa": t.tarefa, "Responsável": t.responsavel or "—", "Prazo": t.prazo_exibicao() or "—"}
+         for t in ata.tarefas]
+    )
 
 
 def mostrar_ata(ata: Ata) -> None:
-    """A ata como no terminal: resumo, decisões, tarefas, riscos e perguntas."""
-    st.markdown(f"**{ata.tipo_reuniao}** · {ata.data_reuniao or 'data não identificada'}")
-    st.markdown("#### 📝 Resumo")
-    st.write(ata.resumo)
-    st.markdown(f"#### 🎯 Decisões ({len(ata.decisoes)})")
-    if not ata.decisoes:
-        st.caption("Nenhuma decisão registrada.")
-    for item in ata.decisoes:
-        st.markdown(f"- {item.decisao}" + (f"  \n  _{item.contexto}_" if item.contexto else ""))
-    st.markdown(f"#### ✅ Tarefas ({len(ata.tarefas)})")
-    if ata.tarefas:
-        st.dataframe(
-            pd.DataFrame(
-                [{"Tarefa": t.tarefa, "Responsável": t.responsavel or "—", "Prazo": t.prazo_exibicao() or "—"}
-                 for t in ata.tarefas]
-            ),
-            hide_index=True, width="stretch",
-        )
+    """A ata em seções: resumo em destaque, decisões, tarefas, riscos e perguntas."""
+    st.caption(f"{ata.tipo_reuniao} · {ata.data_reuniao or 'data não identificada'}")
+    secao("Resumo", icone="📝")
+    mostrar(tema.resumo(ata.resumo))
+
+    secao(f"Decisões ({len(ata.decisoes)})", icone="🎯")
+    if ata.decisoes:
+        mostrar(tema.grade([tema.cartao_decisao(d.decisao, d.contexto) for d in ata.decisoes]))
     else:
-        st.caption("Nenhuma tarefa definida.")
-    st.markdown(f"#### ⚠️ Riscos ({len(ata.riscos)})")
-    if not ata.riscos:
-        st.caption("Nenhum risco levantado.")
-    for risco in ata.riscos:
-        classe = _classe_severidade(risco.severidade)
-        rotulo = risco.severidade or "sem severidade"
-        st.markdown(
-            f'<span class="etiqueta {classe}">{_escapar(rotulo)}</span> {_escapar(risco.descricao)}',
-            unsafe_allow_html=True,
-        )
-    st.markdown(f"#### ❓ Perguntas em aberto ({len(ata.perguntas_abertas)})")
-    if not ata.perguntas_abertas:
-        st.caption("Nenhuma pergunta em aberto.")
-    for pergunta in ata.perguntas_abertas:
-        st.markdown(f"- {pergunta.pergunta}")
+        vazio("Nenhuma decisão registrada", "Decisões fechadas na reunião aparecem aqui.", "🎯")
+
+    secao(f"Tarefas ({len(ata.tarefas)})", icone="✅")
+    if ata.tarefas:
+        st.dataframe(tabela_tarefas_da_ata(ata), hide_index=True, width="stretch")
+    else:
+        vazio("Nenhuma tarefa definida", "Itens de ação com responsável e prazo aparecem aqui.", "✅")
+
+    secao(f"Riscos ({len(ata.riscos)})", icone="⚠️")
+    if ata.riscos:
+        mostrar(tema.lista_riscos([(r.severidade, r.descricao) for r in ata.riscos]))
+    else:
+        vazio("Nenhum risco levantado", "Bloqueios e pontos de atenção aparecem aqui.", "⚠️")
+
+    secao(f"Perguntas em aberto ({len(ata.perguntas_abertas)})", icone="❓")
+    if ata.perguntas_abertas:
+        mostrar(tema.lista([p.pergunta for p in ata.perguntas_abertas]))
+    else:
+        vazio("Nenhuma pergunta em aberto", "Dúvidas sem resposta na reunião aparecem aqui.", "❓")
 
 
 def _escapar(texto: str) -> str:
-    from html import escape
-
-    return escape(texto or "")
+    """Compatibilidade: o mesmo escape dos componentes."""
+    return tema.esc(texto)

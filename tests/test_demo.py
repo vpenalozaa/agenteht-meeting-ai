@@ -292,4 +292,7 @@ def test_config_do_streamlit_so_local_e_sem_telemetria():
     config = tomllib.loads((RAIZ / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
     assert config["server"]["address"] == "127.0.0.1"
     assert config["browser"]["gatherUsageStats"] is False
-    assert config["theme"]["primaryColor"] == "#0284c7"
+    # Etapa 6b: tema escuro azul-noite e claro coerente, fontes servidas pelo app.
+    assert config["theme"]["dark"]["primaryColor"] == "#3B82F6"
+    assert config["theme"]["light"]["primaryColor"] == "#2563EB"
+    assert config["server"]["enableStaticServing"] is True

@@ -1,0 +1,4 @@
+# Dependências só de desenvolvimento (não vão para produção).
+-r requirements.txt
+# Capturas de tela da interface: python scripts/capturar_telas.py
+playwright

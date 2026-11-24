@@ -181,7 +181,7 @@ no histórico (memória do agente).
 | Validação de dados | Pydantic |
 | Configuração | python-dotenv |
 | Integrações HTTP (n8n, Trello) | requests |
-| Interface web | Streamlit (gráficos nativos, `AppTest` nos testes) |
+| Interface web | Streamlit + Altair, fontes Inter e JetBrains Mono embarcadas (`AppTest` nos testes; Playwright só para as capturas) |
 | Testes | pytest |
 
 ## Estrutura
@@ -193,13 +193,14 @@ AgenteHT/
 ├── tests/          # testes automatizados
 ├── n8n/            # workflows do n8n: envio da ata e cobrança de tarefas vencidas
 ├── config/         # exemplos de responsaveis.json e termos_sensiveis.txt (os reais ficam fora do git)
-├── scripts/        # agendar_followup.ps1 e gerar_dados_demo.py (banco de demonstração)
-├── .streamlit/     # config.toml da interface: só 127.0.0.1, sem telemetria, tema NovaSec IA
+├── scripts/        # agendar_followup.ps1, gerar_dados_demo.py e capturar_telas.py (prints da interface)
+├── .streamlit/     # config.toml da interface: só 127.0.0.1, sem telemetria, temas escuro/claro, fontes locais
 ├── docs/           # GOVERNANCA.md (fluxo de dados, controles, LGPD), exemplo de ata e img/ (prints da interface)
 ├── assets/         # logo usada na ata em HTML
 ├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
 ├── data/           # agenteht.db (atas, tarefas, auditoria), backups, logs e demo/ (fora do controle de versão)
 ├── requirements.txt
+├── requirements-dev.txt  # só desenvolvimento (Playwright, para as capturas de tela)
 ├── .env.example    # modelo de variáveis de ambiente
 └── README.md
 ```
@@ -1033,18 +1034,68 @@ streamlit run src/interface/app.py         # equivalente (usa .streamlit/config.
 ```
 
 Ela só escuta em `127.0.0.1` e a telemetria do Streamlit fica desligada
-(`browser.gatherUsageStats = false`). A identidade é a da NovaSec IA: logo de
-`assets/logo.png` e o mesmo azul do HTML das atas.
+(`browser.gatherUsageStats = false`).
+
+![Painel da interface no modo demonstração](docs/img/interface_painel.png)
+
+### Visual
+
+- **Temas:** escuro azul-noite (padrão), com destaques em azul elétrico e
+  ciano, e um tema claro coerente. O Streamlit escolhe pelo sistema
+  operacional, e dá para trocar no menu ⋮ → *Settings*. As cores ficam no
+  `.streamlit/config.toml` e em `src/interface/tema.py`.
+- **Fontes:** Inter para o texto e JetBrains Mono para hashes, ids e
+  códigos. Elas vêm **embarcadas** (`src/interface/static/fonts/`, licença
+  SIL OFL 1.1, com as licenças junto) e são servidas pelo próprio app
+  (`server.enableStaticServing`), sem nenhuma requisição externa do
+  navegador.
+- **Status:** sempre com **texto, ícone e cor**, nunca só cor. Valem para
+  as tarefas (⏳ A fazer, 🔄 Em andamento, ✅ Concluída, ✖️ Cancelada,
+  ⏰ Vencida), para as atas (📝 Rascunho, ✔️ Aprovada, ⛔ Rejeitada) e para
+  a severidade dos riscos (▲ Alta, ◆ Média, ▼ Baixa).
+- **Acessibilidade:**
+  - Os testes verificam contraste mínimo de 4,5:1 em todos os selos e
+    textos, nos dois temas.
+  - No tema escuro, os status das tarefas também se distinguem pela
+    luminosidade, o que ajuda quem tem daltonismo.
+  - O foco de teclado fica visível, e as colunas empilham em telas
+    estreitas.
+- **Segurança do HTML:** os componentes visuais (`tema.py`: cartões, selos,
+  avatares, estados vazios, hashes) são HTML estático, sem script.
+  - Todo texto vindo de dados passa por `html.escape`, inclusive as aspas.
+  - Links só aceitam `http(s)`.
+  - O CSS é um único bloco fixo do código.
+
+**Capturas de tela** ([`docs/img/`](docs/img/), modo demonstração, tema
+escuro e `_claro`): Painel, Nova reunião, Atas, Tarefas, Auditoria e
+Configuração. Para gerar de novo, use a ferramenta de desenvolvimento
+abaixo (o Playwright não entra no `requirements.txt`):
+
+```powershell
+pip install -r requirements-dev.txt
+python -m playwright install chromium
+python scripts/capturar_telas.py            # tema escuro
+python scripts/capturar_telas.py --claro    # tema claro
+```
+
+O script gera um banco de demonstração numa pasta temporária e sobe a
+interface em 127.0.0.1 no modo demonstração. As variáveis do `.env.example`
+ficam vazias, para a página de configuração não mostrar a sua configuração
+real.
+
+| Atas | Tarefas | Auditoria |
+| --- | --- | --- |
+| ![Atas](docs/img/interface_atas.png) | ![Tarefas](docs/img/interface_tarefas.png) | ![Auditoria](docs/img/interface_auditoria.png) |
 
 ### Páginas
 
 | Página | O que faz |
 | --- | --- |
-| **Painel** | KPIs de atas por revisão e de tarefas (pendentes, em andamento, concluídas, vencidas), gráficos de tarefas por status, por responsável e vencidas por dias de atraso, e as últimas atividades da auditoria |
+| **Painel** | Cartões de KPI (atas por revisão; tarefas pendentes, em andamento, concluídas e vencidas, com subtexto), gráficos Altair na paleta do tema (por status, por responsável, vencidas por dias de atraso) e a atividade recente da auditoria com ícone por tipo de evento |
 | **Nova reunião** | Envio de `.txt`, `.vtt`, `.docx`, áudio ou vídeo, com a data da reunião e a opção de anonimizar. Avisa que gasta cota e que áudio/vídeo não é anonimizável. Analisa com indicador de progresso, traduz os erros comuns (cota, 503, texto que não é reunião) e mostra o rascunho |
-| **Atas** | Lista com filtro por revisão e a ata completa, com download do HTML. Permite aprovar (com o resultado do e-mail e dos cartões), rejeitar (motivo obrigatório) e excluir (é preciso marcar a confirmação e digitar o número da ata) |
-| **Tarefas** | Quadro por status (A fazer, Em andamento, Concluído) e tabela com filtros (status, responsável, vencidas, ata). Muda o status levando ao Trello o cartão da tarefa. Mostra o link do cartão e marca as tarefas de atas em rascunho. Tem um botão **Simular follow-up** (e-mails mascarados, nada é enviado) |
-| **Auditoria** | Eventos com filtro e o botão **Verificar integridade**, que mostra o último hash para guardar fora da máquina. A tabela não tem conteúdo de reuniões |
+| **Atas** | Atas em cartões (título, data, arquivo, selo de revisão, tarefas) com filtro por revisão. A ata aparece em seções: resumo em destaque, decisões em cartões com a justificativa, tarefas, riscos com selo de severidade e perguntas. Download do HTML. Botões em três níveis: aprovar (primário), rejeitar (secundário, motivo obrigatório) e excluir (perigo; é preciso marcar a confirmação e digitar o número da ata) |
+| **Tarefas** | Quadro A fazer / Em andamento / Concluído com cartões compactos (descrição, avatar e nome do responsável, prazo em DD/MM/AAAA, selo "Vencida · N dias", link do cartão do Trello, marcação de ata em rascunho) e tabela com filtros (status, responsável, vencidas, ata). Muda o status levando ao Trello o cartão da tarefa. Tem um botão **Simular follow-up** (e-mails mascarados, nada é enviado) |
+| **Auditoria** | Eventos com filtro e ícone por tipo, hashes truncados (o completo aparece em fonte mono num painel expansível) e o botão **Verificar integridade**, que mostra o selo grande "Cadeia íntegra" ou "Adulteração detectada" e o último hash para guardar fora da máquina. A tabela não tem conteúdo de reuniões |
 | **Configuração e governança** | Estado da configuração só como sim/não, contagens e e-mails mascarados, os controles (revisão, anonimização, retenção), a simulação da limpeza e o `docs/GOVERNANCA.md` |
 
 ### Modo demonstração
@@ -1074,7 +1125,7 @@ python src/main.py interface --demo   # gera, se faltar, e abre a interface
   fica no topo de todas as páginas.
 - **Ativação:** `AGENTEHT_DEMO=1` no ambiente ou `interface --demo`.
 
-Os prints da interface ficam em [`docs/img/`](docs/img/).
+As capturas de tela da interface ficam em [`docs/img/`](docs/img/).
 
 ### Robustez
 
