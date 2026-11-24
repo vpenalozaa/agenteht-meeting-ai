@@ -44,7 +44,7 @@ st.set_page_config(
 comum.preparar()
 
 with st.sidebar:
-    escolha = st.radio("Navegação", list(PAGINAS), key="pagina")
+    escolha = st.radio("Navegação", list(PAGINAS), key="pagina", label_visibility="collapsed")
     st.divider()
     st.caption(
         "Interface local (127.0.0.1), sem login. O envio real do follow-up e a "
@@ -52,3 +52,4 @@ with st.sidebar:
     )
 
 PAGINAS[escolha]()
+comum.rodape()

@@ -5,6 +5,9 @@
 address = "127.0.0.1"
 headless = false
 runOnSave = false
+# Serve src/interface/static/ (as fontes ficam no próprio app: nenhuma
+# requisição externa do navegador).
+enableStaticServing = true
 
 [browser]
 serverAddress = "127.0.0.1"
@@ -13,11 +16,67 @@ gatherUsageStats = false
 [client]
 toolbarMode = "minimal"
 
-# Identidade NovaSec IA: azul tecnologia, igual ao HTML das atas.
+# Identidade NovaSec IA. Fontes embarcadas (licença SIL OFL 1.1):
+# Inter para o texto e JetBrains Mono para hashes, ids e códigos.
 [theme]
-base = "light"
-primaryColor = "#0284c7"
-backgroundColor = "#f5f8fc"
-secondaryBackgroundColor = "#e6edf5"
-textColor = "#263241"
-font = "sans serif"
+font = "Inter"
+headingFont = "Inter"
+codeFont = "JetBrains Mono"
+baseRadius = "0.6rem"
+buttonRadius = "0.5rem"
+showWidgetBorder = true
+showSidebarBorder = true
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/fonts/InterVariable.woff2"
+weight = "100 900"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "JetBrains Mono"
+url = "app/static/fonts/JetBrainsMono-Regular.woff2"
+weight = "400"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "JetBrains Mono"
+url = "app/static/fonts/JetBrainsMono-Medium.woff2"
+weight = "500"
+style = "normal"
+
+# Tema escuro (padrão do produto): azul-noite, azul elétrico e ciano.
+[theme.dark]
+primaryColor = "#3B82F6"
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#111A2E"
+textColor = "#E5ECF6"
+borderColor = "#1E2A44"
+linkColor = "#22D3EE"
+codeBackgroundColor = "#16213A"
+dataframeBorderColor = "#1E2A44"
+dataframeHeaderBackgroundColor = "#16213A"
+chartCategoricalColors = ["#3B82F6", "#22D3EE", "#86EFAC", "#FBBF24", "#FCA5A5", "#C4B5FD"]
+
+[theme.dark.sidebar]
+backgroundColor = "#0E1628"
+secondaryBackgroundColor = "#111A2E"
+borderColor = "#1E2A44"
+
+# Tema claro coerente (mesma identidade, contraste mínimo de 4,5:1).
+[theme.light]
+primaryColor = "#2563EB"
+backgroundColor = "#F6F8FB"
+secondaryBackgroundColor = "#EEF2F7"
+textColor = "#0F172A"
+borderColor = "#D7DFEA"
+linkColor = "#0E7490"
+codeBackgroundColor = "#F1F5F9"
+dataframeBorderColor = "#D7DFEA"
+dataframeHeaderBackgroundColor = "#EEF2F7"
+chartCategoricalColors = ["#2563EB", "#0E7490", "#047857", "#92400E", "#B91C1C", "#6D28D9"]
+
+[theme.light.sidebar]
+backgroundColor = "#EEF2F7"
+secondaryBackgroundColor = "#FFFFFF"
+borderColor = "#D7DFEA"

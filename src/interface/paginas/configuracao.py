@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 import servicos
-from interface import comum
+from interface import comum, tema
 
 GOVERNANCA = comum.RAIZ / "docs" / "GOVERNANCA.md"
 
@@ -21,47 +21,58 @@ def _governanca_sem_mermaid(texto: str) -> str:
     )
 
 
+def _estado_sim_nao(valor: str) -> str:
+    if valor == "sim":
+        return "✅ sim"
+    if valor == "não":
+        return "➖ não"
+    return valor
+
+
 def render() -> None:
     comum.titulo(
         "Configuração e governança",
         "Estado da configuração (sem valores de chaves, tokens ou senhas) e os controles de privacidade.",
     )
     itens = comum.ler("configuracao_segura")
-    st.dataframe(
-        pd.DataFrame([{"Grupo": i.grupo, "Item": i.nome, "Estado": i.valor} for i in itens]),
-        hide_index=True, width="stretch",
-    )
-    st.caption("Os valores ficam no .env e nunca aparecem aqui; e-mails aparecem mascarados.")
-
-    st.subheader("Controles")
     estado = {i.nome: i.valor for i in itens}
-    colunas = st.columns(3)
-    colunas[0].metric("Revisão humana", estado.get("Revisão humana ligada", "—"))
-    colunas[1].metric("Anonimização", estado.get("Anonimização ligada", "—"))
-    colunas[2].metric("Retenção (dias)", estado.get("Retenção de transcrições e HTMLs (dias)", "—"))
-    st.markdown(
-        "- **Revisão humana:** a ata da IA nasce rascunho; e-mail, Trello e cobrança só depois de aprovada.\n"
-        "- **Auditoria:** cada evento encadeado por SHA-256; UPDATE e DELETE bloqueados.\n"
-        "- **Anonimização:** dados pessoais viram marcadores antes do envio ao Gemini (`AGENTEHT_ANONIMIZAR`).\n"
-        "- **Retenção:** `python src/main.py limpar-dados --aplicar` expurga cache, HTMLs e backups vencidos.\n"
-        "- **Exclusão:** página Atas ou `atas excluir ID --confirmar`."
-    )
 
-    st.subheader("Retenção (simulação)")
+    comum.secao("Controles", icone="🛡️")
+    colunas = st.columns(3)
+    colunas[0].metric("Revisão humana", estado.get("Revisão humana ligada", "—"), border=True,
+                      help="A ata da IA nasce rascunho; e-mail, Trello e cobrança só depois de aprovada.")
+    colunas[1].metric("Anonimização", estado.get("Anonimização ligada", "—"), border=True,
+                      help="Dados pessoais viram marcadores antes do envio ao Gemini.")
+    colunas[2].metric("Retenção (dias)", estado.get("Retenção de transcrições e HTMLs (dias)", "—"), border=True,
+                      help="Prazo do limpar-dados para transcrições em cache e HTMLs.")
+
+    comum.secao("Estado da configuração", "Os valores ficam no .env e nunca aparecem aqui; e-mails aparecem mascarados.", "⚙️")
+    for grupo in dict.fromkeys(i.grupo for i in itens):
+        with st.container(border=True):
+            st.markdown(f"**{grupo}**")
+            st.dataframe(
+                pd.DataFrame([{"Item": i.nome, "Estado": _estado_sim_nao(i.valor)} for i in itens if i.grupo == grupo]),
+                hide_index=True, width="stretch",
+            )
+
+    comum.secao("Retenção (simulação)", "A limpeza real só roda pela linha de comando.", "🧽")
     try:
         expurgo = servicos.simular_limpeza()
     except servicos.ServicoError as erro:
         comum.mostrar_erro(erro)
     else:
         por = {c: len(expurgo.da_categoria(c)) for c in ("transcricoes", "htmls", "backups")}
-        st.write(
-            f"Hoje, `limpar-dados --aplicar` apagaria {len(expurgo.candidatos)} arquivo(s): "
-            f"{por['transcricoes']} transcrição(ões), {por['htmls']} HTML(s) e {por['backups']} backup(s). "
-            "A limpeza real só roda pela linha de comando."
-        )
+        colunas = st.columns(3)
+        for coluna, (rotulo, chave, icone) in zip(colunas, (("Transcrições em cache", "transcricoes", "📝"),
+                                                             ("HTMLs das atas", "htmls", "📄"),
+                                                             ("Backups do banco", "backups", "💾"))):
+            with coluna:
+                comum.mostrar(tema.cartao_kpi(rotulo, por[chave], "seriam apagados hoje", icone))
+        st.caption(f"Total: {len(expurgo.candidatos)} arquivo(s). Para aplicar: `python src/main.py limpar-dados --aplicar`.")
 
-    st.subheader("Documento de governança")
+    comum.secao("Documento de governança", "docs/GOVERNANCA.md: fluxo de dados, controles, riscos e LGPD.", "📘")
     if GOVERNANCA.is_file():
-        st.markdown(_governanca_sem_mermaid(GOVERNANCA.read_text(encoding="utf-8")))
+        with st.container(border=True):
+            st.markdown(_governanca_sem_mermaid(GOVERNANCA.read_text(encoding="utf-8")))
     else:
-        st.caption("docs/GOVERNANCA.md não encontrado.")
+        comum.vazio("docs/GOVERNANCA.md não encontrado", "Restaure o arquivo do repositório.", "📘")
