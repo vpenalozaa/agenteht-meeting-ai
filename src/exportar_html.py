@@ -16,6 +16,7 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+import ambiente
 from database import normalizar
 from models import Ata
 
@@ -296,6 +297,7 @@ def salvar_html(
     `ata_reuniao_exemplo_20260930_1432.html` (`..._rascunho.html` para um
     rascunho).
     """
+    ambiente.exigir_fora_da_demo("Gravar o HTML da ata em output/")
     pasta.mkdir(parents=True, exist_ok=True)
     momento = datetime.now().strftime("%Y%m%d_%H%M")
     sufixo = "_rascunho" if rascunho else ""

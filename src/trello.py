@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import requests
-from dotenv import load_dotenv
+import ambiente
 
 from models import StatusTarefa
 
@@ -98,8 +98,8 @@ class ConfigTrello:
 
 
 def _carregar_env() -> None:
-    """Lê o .env da raiz do projeto (sem sobrescrever o ambiente). Os testes trocam."""
-    load_dotenv(_RAIZ / ".env")
+    """Lê o .env (nunca no modo demonstração: veja ambiente.py). Os testes trocam."""
+    ambiente.carregar_env()
 
 
 def carregar_config(exigir_credenciais: bool = True) -> ConfigTrello:
@@ -179,6 +179,8 @@ def _requisitar(
     params: dict | None = None,
 ):
     """Chama a API e devolve o JSON; qualquer falha vira TrelloError sem segredos."""
+    if ambiente.demo_travado():
+        raise TrelloError(f"Trello: {ambiente.MENSAGEM_INDISPONIVEL} ({contexto}).")
     try:
         try:
             resposta = requests.request(

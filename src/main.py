@@ -69,7 +69,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import requests
-from dotenv import load_dotenv
+from ambiente import carregar_env
 
 from agent import AgenteError, analisar_reuniao
 import anonimizacao
@@ -358,7 +358,7 @@ AVISO_ANONIMIZACAO_GRAVACAO = (
 def _envio_automatico_ligado(flag: bool) -> bool:
     if flag:
         return True
-    load_dotenv(_RAIZ / ".env")
+    carregar_env()
     return os.getenv(VAR_ENVIO_AUTOMATICO, "").strip().casefold() in _VALORES_LIGADO
 
 
@@ -393,7 +393,7 @@ def enviar_tarefas_da_ata_ao_trello(ata_id: int) -> bool:
 
 def _url_do_webhook() -> str:
     """N8N_WEBHOOK_URL do .env na raiz do projeto, ou o padrão."""
-    load_dotenv(_RAIZ / ".env")
+    carregar_env()
     return os.getenv("N8N_WEBHOOK_URL", "").strip() or N8N_WEBHOOK_URL_PADRAO
 
 

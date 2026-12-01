@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import ambiente
 import httpx
 import imageio_ffmpeg
 from google import genai
@@ -214,6 +215,7 @@ def transcrever(caminho_arquivo: Path) -> str:
     Vídeo passa antes por `extrair_audio`; o áudio temporário é apagado no
     final, mesmo se a transcrição falhar.
     """
+    ambiente.exigir_fora_da_demo("Transcrição com o Gemini")
     caminho = Path(caminho_arquivo)
     _validar_formato(caminho)
     if not eh_video(caminho):

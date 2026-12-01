@@ -38,7 +38,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import requests
-from dotenv import load_dotenv
+import ambiente
 
 import auditoria
 import database
@@ -68,8 +68,8 @@ class FollowupError(Exception):
 
 
 def _carregar_env() -> None:
-    """Lê o .env da raiz do projeto (sem sobrescrever o ambiente). Os testes trocam."""
-    load_dotenv(_RAIZ / ".env")
+    """Lê o .env (nunca no modo demonstração: veja ambiente.py). Os testes trocam."""
+    ambiente.carregar_env()
 
 
 @dataclass(frozen=True)
@@ -271,7 +271,7 @@ class RelatorioFollowup:
 
 def registrar_log(linha: str) -> None:
     """Anexa a data/followup.log; falha ao gravar o log não interrompe nada."""
-    arquivo = database.DB_PATH.parent / "followup.log"
+    arquivo = database.caminho().parent / "followup.log"
     try:
         arquivo.parent.mkdir(parents=True, exist_ok=True)
         with arquivo.open("a", encoding="utf-8") as saida:
@@ -356,6 +356,7 @@ def executar(
 
     if simular:
         return relatorio  # nada é enviado nem gravado, nem no log
+    ambiente.exigir_fora_da_demo("Envio do follow-up (n8n)")
     if plano.modo is None:
         raise FollowupError(
             f"Defina {VAR_EMAIL_TESTE} no .env para enviar em modo teste, ou use "

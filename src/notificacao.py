@@ -33,7 +33,7 @@ from datetime import datetime
 from pathlib import Path
 
 import requests
-from dotenv import load_dotenv
+import ambiente
 
 import auditoria
 import database
@@ -54,8 +54,8 @@ MODO_PRODUCAO = "producao"
 
 
 def _carregar_env() -> None:
-    """Lê o .env da raiz do projeto (sem sobrescrever o ambiente). Os testes trocam."""
-    load_dotenv(_RAIZ / ".env")
+    """Lê o .env (nunca no modo demonstração: veja ambiente.py). Os testes trocam."""
+    ambiente.carregar_env()
 
 
 def url_do_webhook() -> str:
@@ -76,6 +76,10 @@ def motivo_da_falha(erro: requests.RequestException, url: str) -> str:
 
 
 # ── Configuração do envio ─────────────────────────────────────────────────
+
+
+# A demo pública não mostra nomes de variáveis do .env.
+MOTIVO_NA_DEMO = f"E-mail da ata: {ambiente.MENSAGEM_INDISPONIVEL} (nada é enviado)."
 
 
 @dataclass(frozen=True)
@@ -157,10 +161,14 @@ def planejar_envio(
     legado = not destinatarios and config.email_padrao is not None
     reais = destinatarios or ((config.email_padrao,) if legado else ())
     if not reais:
+        if ambiente.demo_travado():
+            return PlanoEnvio(None, base, motivo=MOTIVO_NA_DEMO)
         return PlanoEnvio(None, base, motivo=(
             "E-mail não enviado: a ata não tem destinatários e não há endereço padrão "
             f"({VAR_EMAIL_PADRAO}). Informe quem deve receber a ata."))
     if config.email_teste is None:
+        if ambiente.demo_travado():
+            return PlanoEnvio(None, base, reais=reais, motivo=MOTIVO_NA_DEMO)
         return PlanoEnvio(None, base, reais=reais, motivo=(
             "E-mail não enviado: o envio está em modo teste, mas nenhum endereço de teste "
             f"foi definido ({VAR_EMAIL_TESTE} ou {VAR_EMAIL_TESTE_ALTERNATIVA} no .env). "
@@ -186,7 +194,7 @@ class ResultadoAviso:
 
 def registrar_log(linha: str) -> None:
     """Anexa a data/email_ata.log; falha ao gravar o log não interrompe nada."""
-    arquivo = database.DB_PATH.parent / "email_ata.log"
+    arquivo = database.caminho().parent / "email_ata.log"
     try:
         arquivo.parent.mkdir(parents=True, exist_ok=True)
         with arquivo.open("a", encoding="utf-8") as saida:
@@ -235,6 +243,7 @@ def avisar_ata(
     endereço de teste...), nada é chamado: o motivo volta no resultado e vai
     para a auditoria (`email_ata_nao_enviado`) e o log.
     """
+    ambiente.exigir_fora_da_demo("E-mail da ata (n8n)")
     if plano is None:
         raise ValueError("avisar_ata precisa do plano de envio (planejar_envio).")
     detalhes = _detalhes(nome_arquivo, plano, origem, por)

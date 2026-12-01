@@ -70,7 +70,7 @@ class Leitura:
             resto = f" e mais {len(self.invalidos) - 5}" if len(self.invalidos) > 5 else ""
             return (
                 f"{len(self.invalidos)} e-mail(s) inválido(s): {exemplos}{resto}. "
-                "Use o formato nome@empresa.com, separando por vírgula, ponto e vírgula "
+                "Use o formato nome@exemplo.com, separando por vírgula, ponto e vírgula "
                 "ou quebra de linha."
             )
         if self.excede_limite:

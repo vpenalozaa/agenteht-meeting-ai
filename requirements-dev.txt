@@ -1,4 +1,5 @@
 # Dependências só de desenvolvimento (não vão para produção).
--r requirements.txt
+-r requirements-completo.txt
+pytest
 # Capturas de tela da interface: python scripts/capturar_telas.py
 playwright

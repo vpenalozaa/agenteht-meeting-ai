@@ -10,6 +10,7 @@ HTML só entra na página por `mostrar()`, com componentes de tema.py (que
 escapam todo texto vindo de dados).
 """
 
+import threading
 from pathlib import Path
 
 import pandas as pd
@@ -41,12 +42,26 @@ def mostrar(html_seguro: str) -> None:
     st.markdown(html_seguro, unsafe_allow_html=True)
 
 
+_TRAVA_DEMO = threading.Lock()
+
+
+def id_da_sessao() -> str | None:
+    """Id da sessão do Streamlit em execução (None fora de uma sessão)."""
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    contexto = get_script_run_ctx(suppress_warning=True)
+    return contexto.session_id if contexto else None
+
+
 def preparar() -> None:
-    """Liga o modo demonstração (se pedido), o tema e a logo. Chamar no início."""
-    if demo.demo_ligado() and not demo.ativado():
-        banco = demo.ativar()
-        if not banco.is_file():
-            demo.gerar(banco)
+    """Liga o modo demonstração (se pedido), o tema e a logo. Chamar no início.
+
+    Na demonstração, cada sessão (visitante) usa a própria cópia temporária
+    do banco fictício: nada persiste nem passa de um visitante para outro.
+    """
+    with _TRAVA_DEMO:
+        if demo.demo_ligado() and not demo.ativado():
+            demo.ativar(id_da_sessao=id_da_sessao)
     st.html(tema.bloco_css())  # um único bloco <style>, só com CSS fixo do código
     if LOGO.is_file():
         st.logo(str(LOGO), size="large")
@@ -84,7 +99,7 @@ def _ler(nome: str, banco: str, args: tuple):
 
 def ler(nome: str, *args):
     """Leitura em cache (só funções de leitura de servicos)."""
-    return _ler(nome, str(database.DB_PATH), args)
+    return _ler(nome, str(database.caminho()), args)
 
 
 def apos_alteracao() -> None:

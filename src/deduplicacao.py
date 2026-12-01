@@ -317,8 +317,8 @@ def _preparar_conexao(conexao: sqlite3.Connection) -> sqlite3.Connection:
 def caminho_do_backup(momento: datetime | None = None) -> Path:
     """data/backups/agenteht_AAAAMMDD_HHMMSS.db"""
     momento = momento or datetime.now()
-    pasta = database.DB_PATH.parent / "backups"
-    return pasta / f"{database.DB_PATH.stem}_{momento:%Y%m%d_%H%M%S}.db"
+    pasta = database.caminho().parent / "backups"
+    return pasta / f"{database.caminho().stem}_{momento:%Y%m%d_%H%M%S}.db"
 
 
 def criar_backup() -> Path:
@@ -332,12 +332,12 @@ def deduplicar(aplicar: bool = False) -> RelatorioDeduplicacao:
     Na simulação, o arquivo do banco é aberto só para leitura. Ao aplicar, o
     backup é feito antes de qualquer alteração, inclusive das migrações.
     """
-    if not database.DB_PATH.is_file():
+    if not database.caminho().is_file():
         return RelatorioDeduplicacao(aplicado=aplicar)
 
     if not aplicar:
         with closing(
-            sqlite3.connect(f"file:{database.DB_PATH.as_posix()}?mode=ro", uri=True)
+            sqlite3.connect(f"file:{database.caminho().as_posix()}?mode=ro", uri=True)
         ) as origem, closing(sqlite3.connect(":memory:")) as memoria:
             origem.backup(memoria)
             _preparar_conexao(memoria)
@@ -346,7 +346,7 @@ def deduplicar(aplicar: bool = False) -> RelatorioDeduplicacao:
                 return _deduplicar_na_conexao(memoria, aplicado=False)
 
     backup = criar_backup()
-    with closing(_preparar_conexao(sqlite3.connect(database.DB_PATH))) as conexao, conexao:
+    with closing(_preparar_conexao(sqlite3.connect(database.caminho()))) as conexao, conexao:
         conexao.execute("BEGIN")
         preparar_banco(conexao)
         relatorio = _deduplicar_na_conexao(conexao, aplicado=True)

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from dotenv import load_dotenv
+import ambiente
 
 import auditoria
 import database
@@ -48,12 +48,12 @@ class PrivacidadeError(Exception):
 
 
 def _carregar_env() -> None:
-    """Lê o .env da raiz do projeto (sem sobrescrever o ambiente). Os testes trocam."""
-    load_dotenv(_RAIZ / ".env")
+    """Lê o .env (nunca no modo demonstração: veja ambiente.py). Os testes trocam."""
+    ambiente.carregar_env()
 
 
 def pasta_backups() -> Path:
-    return database.DB_PATH.parent / "backups"
+    return database.caminho().parent / "backups"
 
 
 # ── Retenção ──────────────────────────────────────────────────────────────
@@ -114,7 +114,7 @@ class RelatorioExpurgo:
 def _arquivos(pasta: Path, padrao: str) -> list[Path]:
     if not pasta.is_dir():
         return []
-    principal = database.DB_PATH.resolve()
+    principal = database.caminho().resolve()
     return [p for p in pasta.glob(padrao) if p.is_file() and p.resolve() != principal]
 
 
@@ -158,6 +158,7 @@ def limpar_dados(
 ) -> RelatorioExpurgo:
     """Simula (padrão) ou aplica o expurgo. Falha ao apagar um arquivo não
     interrompe os outros: fica em `falhas` (só o nome e o tipo do erro)."""
+    ambiente.exigir_fora_da_demo("Retenção (limpar-dados)")
     relatorio = planejar_expurgo(agora, config)
     if not aplicar:
         return relatorio
@@ -241,7 +242,7 @@ def planejar_exclusao(ata_id: int) -> ResultadoExclusao:
 def caminho_backup_exclusao(ata_id: int, momento: datetime | None = None) -> Path:
     """data/backups/agenteht_AAAAMMDD_HHMMSS_antes_exclusao_ata_N.db"""
     momento = momento or datetime.now()
-    nome = f"{database.DB_PATH.stem}_{momento:%Y%m%d_%H%M%S}_antes_exclusao_ata_{ata_id}.db"
+    nome = f"{database.caminho().stem}_{momento:%Y%m%d_%H%M%S}_antes_exclusao_ata_{ata_id}.db"
     return pasta_backups() / nome
 
 
@@ -254,6 +255,7 @@ def excluir_ata(ata_id: int, confirmar: bool = False, arquivar=None) -> Resultad
     troca a função que arquiva os cartões (o modo demonstração passa uma
     simulação); o padrão é `integracao_trello.arquivar_cartoes`.
     """
+    ambiente.exigir_fora_da_demo("Exclusão de ata")
     resultado = planejar_exclusao(ata_id)
     if not confirmar:
         return resultado

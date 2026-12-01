@@ -24,7 +24,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dotenv import load_dotenv
+import ambiente
 
 import auditoria
 import database
@@ -46,8 +46,8 @@ _VALORES_DESLIGADO = {"0", "false", "nao", "não", "n", "no", "off"}
 
 
 def _carregar_env() -> None:
-    """Lê o .env da raiz do projeto (sem sobrescrever o ambiente). Os testes trocam."""
-    load_dotenv(_RAIZ / ".env")
+    """Lê o .env (nunca no modo demonstração: veja ambiente.py). Os testes trocam."""
+    ambiente.carregar_env()
 
 
 def revisao_ligada() -> bool:
@@ -59,8 +59,13 @@ def revisao_ligada() -> bool:
     return os.getenv(VAR_REVISAO, "").strip().casefold() not in _VALORES_DESLIGADO
 
 
+REVISOR_DEMO = "Visitante da demonstração"
+
+
 def revisor_padrao() -> str:
     """Usuário do sistema operacional, para `revisada_por`."""
+    if ambiente.demo_travado():
+        return REVISOR_DEMO
     try:
         return getpass.getuser() or "desconhecido"
     except Exception:  # noqa: BLE001 - getuser pode falhar sem variável de usuário

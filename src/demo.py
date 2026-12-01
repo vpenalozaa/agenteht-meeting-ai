@@ -1,13 +1,19 @@
-"""Modo demonstração: banco e arquivos fictícios, sem nenhuma chamada externa.
+"""Modo demonstração: dados fictícios, nada real é lido, gravado ou enviado.
 
-Com AGENTEHT_DEMO=1 (ou `python src/main.py interface --demo`):
-- tudo usa a pasta data/demo/: o banco data/demo/demo.db, os backups, logs,
-  HTMLs e o mapeamento de responsáveis da demonstração. Os dados reais
-  (data/agenteht.db, output/, transcricoes/, config/) nunca são tocados;
-- as saídas externas ficam bloqueadas no próprio processo: qualquer
-  requisição HTTP via requests (Trello, n8n) ou httpx (Gemini) falha com
-  ChamadaExternaBloqueada, e a camada de serviços não chama esses sistemas
-  (mostra o resultado simulado).
+Ligado por AGENTEHT_DEMO=1, por `python src/main.py interface --demo` ou pelo
+streamlit_app.py da raiz (a demo pública, que trava sem depender de variável):
+- o .env nunca é lido e as variáveis de chave somem do processo (ambiente.py);
+- data/demo/demo.db (versionado, só dados fictícios) é o MODELO: só é lido,
+  uma vez, para uma pasta temporária. Cada sessão da interface ganha a
+  própria cópia (`banco_da_sessao`), então nada do que um visitante faz
+  persiste nem aparece para outro; cópias paradas há mais de uma hora são
+  apagadas. Os dados reais (data/agenteht.db, output/, transcricoes/,
+  config/) nunca são tocados;
+- bloqueado no nível do código (ambiente.exigir_fora_da_demo): upload e
+  análise (Gemini), Trello, n8n/webhook, e-mail, gravação de HTML em
+  output/, exclusão e retenção. Qualquer requisição HTTP via requests ou
+  httpx falha com ChamadaExternaBloqueada. A interface mostra
+  "indisponível na demonstração" e, onde ajuda, o resultado simulado.
 
 `gerar()` cria o banco do zero com dados 100% fictícios: 6 atas (aprovadas,
 rascunhos e uma rejeitada), 25 tarefas em todos os status (inclusive
@@ -16,8 +22,14 @@ auditoria real, gerada pelos próprios módulos. Rodar de novo recria o mesmo
 conjunto (idempotente).
 """
 
+import hashlib
 import json
 import os
+import shutil
+import tempfile
+import threading
+import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -25,8 +37,8 @@ from pathlib import Path
 
 import httpx
 import requests
-from dotenv import load_dotenv
 
+import ambiente
 import anonimizacao
 import auditoria
 import database
@@ -38,24 +50,21 @@ from models import Ata, Decisao, PerguntaAberta, Risco, StatusTarefa, Tarefa
 
 _RAIZ = Path(__file__).resolve().parent.parent
 PASTA_DEMO = _RAIZ / "data" / "demo"
-VAR_DEMO = "AGENTEHT_DEMO"
-VAR_DEMO_DB = "AGENTEHT_DEMO_DB"  # outro caminho para o banco de demonstração (testes)
-_VALORES_LIGADO = {"1", "true", "sim", "s", "yes", "on"}
+VAR_DEMO = ambiente.VAR_DEMO
+VAR_DEMO_DB = "AGENTEHT_DEMO_DB"  # outro caminho para o banco-modelo (testes)
 
-FAIXA = "MODO DEMONSTRAÇÃO — dados fictícios"
-
-
-def _carregar_env() -> None:
-    """Lê o .env da raiz do projeto (sem sobrescrever o ambiente). Os testes trocam."""
-    load_dotenv(_RAIZ / ".env")
+FAIXA = "Demonstração com dados fictícios. Nenhum dado real é armazenado ou enviado."
+REVISOR_DEMO = "Visitante da demonstração"
+SESSAO_INATIVA_SEGUNDOS = 60 * 60
 
 
 def demo_ligado() -> bool:
-    _carregar_env()
-    return os.getenv(VAR_DEMO, "").strip().casefold() in _VALORES_LIGADO
+    """AGENTEHT_DEMO=1 no ambiente ou demo travada neste processo (nunca lê o .env)."""
+    return ambiente.demo_travado()
 
 
 def caminho_banco() -> Path:
+    """O banco-modelo da demonstração (data/demo/demo.db ou AGENTEHT_DEMO_DB)."""
     personalizado = os.getenv(VAR_DEMO_DB, "").strip()
     return Path(personalizado) if personalizado else PASTA_DEMO / "demo.db"
 
@@ -68,7 +77,7 @@ class ChamadaExternaBloqueada(requests.ConnectionError):
     n8n já tratam falha de conexão como aviso, sem derrubar nada)."""
 
 
-_MENSAGEM_BLOQUEIO = "chamada externa bloqueada: modo demonstração"
+_MENSAGEM_BLOQUEIO = "chamada externa bloqueada: indisponível na demonstração"
 _ORIGINAIS: dict = {}
 _AMBIENTE = ("ambiente", VAR_DEMO)
 
@@ -92,7 +101,7 @@ def bloquear_rede() -> None:
         setattr(alvo, nome, substituto)
 
 
-# Atributos de módulo que o modo demonstração redireciona para data/demo/.
+# Atributos de módulo que o modo demonstração redireciona para a pasta temporária.
 _ALVOS = (
     (database, "DB_PATH"),
     (database, "PASTAS_TRANSCRICOES"),
@@ -102,30 +111,97 @@ _ALVOS = (
     (anonimizacao, "ARQUIVO_TERMOS"),
 )
 
+# Estado da demonstração neste processo (pasta temporária e sessões).
+_TRAVA = threading.RLock()
+_ESTADO: dict = {}
 
-def ativar(caminho: Path | None = None) -> Path:
-    """Aponta banco e pastas para a demonstração e bloqueia a rede. Devolve o banco."""
-    banco = Path(caminho) if caminho else caminho_banco()
-    pasta = banco.parent
+
+def ativar(caminho: Path | None = None, id_da_sessao: Callable[[], str | None] | None = None) -> Path:
+    """Liga a demonstração neste processo e devolve o banco do processo.
+
+    `caminho` é o banco-modelo (padrão: data/demo/demo.db): só é lido, uma
+    vez, para uma pasta temporária; sem ele, um modelo é gerado lá. Com
+    `id_da_sessao` (a interface passa o id da sessão do Streamlit), cada
+    sessão usa a própria cópia; fora de uma sessão vale a cópia do processo.
+    """
+    _ORIGINAIS.setdefault(_AMBIENTE, os.environ.get(VAR_DEMO))  # antes de travar
+    ambiente.travar_demo()
+    modelo = Path(caminho) if caminho else caminho_banco()
+    pasta = Path(tempfile.mkdtemp(prefix="agenteht_demo_"))
+    base = pasta / "modelo" / "demo.db"
+    base.parent.mkdir()
+    if modelo.is_file():
+        shutil.copyfile(modelo, base)  # o modelo nunca é aberto pelo SQLite
+    else:
+        gerar(base)
+    processo = pasta / "processo" / "demo.db"
+    processo.parent.mkdir()
+    shutil.copyfile(base, processo)
+    responsaveis = pasta / "responsaveis.json"
+    responsaveis.write_text(json.dumps(RESPONSAVEIS_DEMO, ensure_ascii=False), encoding="utf-8")
     novos = (
-        banco,
+        processo,
         (pasta / "samples", pasta / "transcricoes"),
         pasta / "output",
         pasta / "transcricoes",
-        pasta / "responsaveis.json",
+        responsaveis,
         pasta / "termos_sensiveis.txt",
     )
     for (modulo, nome), valor in zip(_ALVOS, novos):
         _ORIGINAIS.setdefault((modulo, nome), getattr(modulo, nome))
         setattr(modulo, nome, valor)
-    _ORIGINAIS.setdefault(_AMBIENTE, os.environ.get(VAR_DEMO))
-    os.environ[VAR_DEMO] = "1"
+    with _TRAVA:
+        _ESTADO.update(pasta=pasta, base=base, id=id_da_sessao, sessoes={})
+    if id_da_sessao is not None:
+        database.definir_resolvedor(_banco_da_sessao_atual)
     bloquear_rede()
-    return banco
+    return processo
+
+
+def _podar(agora: float, manter: str) -> None:
+    """Apaga as cópias de sessões paradas há mais de SESSAO_INATIVA_SEGUNDOS."""
+    sessoes_ = _ESTADO["sessoes"]
+    for id_sessao, (banco, ultimo) in list(sessoes_.items()):
+        if id_sessao != manter and agora - ultimo > SESSAO_INATIVA_SEGUNDOS:
+            shutil.rmtree(banco.parent, ignore_errors=True)
+            del sessoes_[id_sessao]
+
+
+def banco_da_sessao(id_sessao: str) -> Path:
+    """A cópia do banco desta sessão (criada a partir do modelo no 1º acesso)."""
+    with _TRAVA:
+        if not _ESTADO:
+            raise RuntimeError("modo demonstração não ativado")
+        agora = time.monotonic()
+        sessoes_ = _ESTADO["sessoes"]
+        if id_sessao not in sessoes_:
+            nome = hashlib.sha256(id_sessao.encode("utf-8")).hexdigest()[:16]
+            destino = _ESTADO["pasta"] / "sessoes" / nome / "demo.db"
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(_ESTADO["base"], destino)
+            sessoes_[id_sessao] = [destino, agora]
+            _podar(agora, id_sessao)
+        sessoes_[id_sessao][1] = agora
+        return sessoes_[id_sessao][0]
+
+
+def _banco_da_sessao_atual() -> Path | None:
+    obter = _ESTADO.get("id")
+    try:
+        id_sessao = obter() if obter else None
+    except Exception:  # noqa: BLE001 - fora de uma sessão: vale o banco do processo
+        id_sessao = None
+    return banco_da_sessao(id_sessao) if id_sessao else None
+
+
+def sessoes() -> dict[str, Path]:
+    """Cópias por sessão existentes agora (para os testes)."""
+    with _TRAVA:
+        return {k: v[0] for k, v in _ESTADO.get("sessoes", {}).items()}
 
 
 def desativar() -> None:
-    """Desfaz `ativar` e `bloquear_rede` (usado pelos testes)."""
+    """Desfaz `ativar` e `bloquear_rede` e apaga a pasta temporária (testes)."""
     for chave, original in _ORIGINAIS.items():
         if chave == _AMBIENTE:
             if original is None:
@@ -135,6 +211,13 @@ def desativar() -> None:
         else:
             setattr(*chave, original)
     _ORIGINAIS.clear()
+    database.definir_resolvedor(None)
+    ambiente.destravar_demo()
+    with _TRAVA:
+        pasta = _ESTADO.get("pasta")
+        _ESTADO.clear()
+    if pasta is not None:
+        shutil.rmtree(pasta, ignore_errors=True)
 
 
 def ativado() -> bool:
@@ -143,8 +226,8 @@ def ativado() -> bool:
 
 
 def ativo() -> bool:
-    """O processo está em modo demonstração (ativado ou pela variável)."""
-    return (database, "DB_PATH") in _ORIGINAIS or demo_ligado()
+    """O processo está em modo demonstração (ativado, travado ou pela variável)."""
+    return ativado() or demo_ligado()
 
 
 def sincronizacao_simulada(tarefa) -> ResultadoSincronizacao | None:
@@ -152,14 +235,14 @@ def sincronizacao_simulada(tarefa) -> ResultadoSincronizacao | None:
     if not tarefa.trello_card_id:
         return None
     acao = "arquivado" if StatusTarefa(tarefa.status) is StatusTarefa.CANCELADA else "movido"
-    return ResultadoSincronizacao(True, f"cartão seria {acao} no Trello (simulação: modo demonstração)")
+    return ResultadoSincronizacao(True, f"cartão seria {acao} no Trello (simulação: Trello indisponível na demonstração)")
 
 
 def arquivamento_simulado(cartoes) -> tuple[int, list[str]]:
     cartoes = list(cartoes)
     if not cartoes:
         return 0, []
-    return 0, [f"{len(cartoes)} cartão(ões) seriam arquivados no Trello (simulação: modo demonstração)."]
+    return 0, [f"{len(cartoes)} cartão(ões) seriam arquivados no Trello (simulação: Trello indisponível na demonstração)."]
 
 
 # ── Gerador do banco de demonstração ──────────────────────────────────────
@@ -430,3 +513,37 @@ def gerar(caminho: Path | None = None, hoje: date | None = None) -> ResumoDemo:
         resumo.eventos_auditoria = verificacao.total
         resumo.auditoria_integra = verificacao.integra
     return resumo
+
+
+# ── Exemplo da página Nova reunião (sem upload, sem Gemini) ───────────────
+
+TRANSCRICAO_EXEMPLO = """\
+Marina Costa: Bom dia. Esta é a reunião de início do aplicativo de entregas do Cliente Fictício Beta.
+Rafael Nunes: O protótipo das telas fica pronto até sexta.
+Beatriz Alves: Eu monto o plano de testes assim que o protótipo sair.
+Marina Costa: Decidido então: o login com redes sociais fica para a segunda fase.
+Tiago Moreira: Um risco: o servidor de homologação ainda não foi contratado.
+Juliana Prado: Fica a dúvida: o cliente vai querer notificações por SMS?
+Marina Costa: Tiago, você cota o servidor até quarta? Obrigada a todos.
+"""
+
+_EXEMPLO = _AtaDemo(
+    "exemplo_inicio_projeto_beta.txt", "Reunião de início de projeto", 0,
+    "Início do aplicativo de entregas do Cliente Fictício Beta. O time combinou o protótipo das "
+    "telas e o plano de testes, deixou o login com redes sociais para a segunda fase e apontou "
+    "a falta do servidor de homologação.",
+    ["Login com redes sociais fica para a segunda fase"],
+    [
+        _TarefaDemo("Entregar o protótipo das telas", "Rafael Nunes", 3),
+        _TarefaDemo("Montar o plano de testes", "Beatriz Alves", 7),
+        _TarefaDemo("Cotar o servidor de homologação", "Tiago Moreira", 2),
+    ],
+    [("Servidor de homologação ainda não contratado", "Alta")],
+    ["O cliente vai querer notificações por SMS?"],
+    "rascunho",
+)
+
+
+def ata_de_exemplo(hoje: date | None = None) -> Ata:
+    """A ata que o agente gera para TRANSCRICAO_EXEMPLO (pronta, fictícia)."""
+    return _ata(_EXEMPLO, hoje or date.today())

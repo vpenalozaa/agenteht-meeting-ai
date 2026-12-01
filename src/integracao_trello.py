@@ -42,7 +42,7 @@ def _auditar_falha(tarefa_id: int, operacao: str, erro: Exception, card_id: str 
 def registrar_erro(mensagem: str) -> None:
     """Loga e anexa a data/trello.log; uma falha ao gravar o arquivo é ignorada."""
     log.warning(mensagem)
-    arquivo = database.DB_PATH.parent / "trello.log"
+    arquivo = database.caminho().parent / "trello.log"
     try:
         arquivo.parent.mkdir(parents=True, exist_ok=True)
         with arquivo.open("a", encoding="utf-8") as saida:

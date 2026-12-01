@@ -42,7 +42,7 @@ from agents import (
     Runner,
     set_tracing_disabled,
 )
-from dotenv import load_dotenv
+import ambiente
 
 from guardrails import (
     MENSAGEM_ENTRADA_INVALIDA,
@@ -93,7 +93,8 @@ class AgenteError(RuntimeError):
 
 def carregar_api_key() -> str:
     """Lê a GEMINI_API_KEY do .env na raiz do projeto."""
-    load_dotenv(_RAIZ / ".env")
+    ambiente.exigir_fora_da_demo("Análise com o Gemini")
+    ambiente.carregar_env()
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise AgenteError(
@@ -364,6 +365,7 @@ def analisar_reuniao(
     dados pessoais trocados por marcadores (veja anonimizacao.py), e a ata
     devolvida já vem com os valores reais restaurados.
     """
+    ambiente.exigir_fora_da_demo("Análise com o Gemini")
     api_key = carregar_api_key()
     # Um contexto só para todos os modelos: carrega as consultas ao histórico.
     contexto = ContextoAnalise(transcricao=transcricao.strip(), data_reuniao=data_reuniao)

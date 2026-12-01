@@ -198,9 +198,11 @@ AgenteHT/
 ├── docs/           # GOVERNANCA.md (fluxo de dados, controles, LGPD), exemplo de ata e img/ (prints da interface)
 ├── assets/         # logo usada na ata em HTML
 ├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
-├── data/           # agenteht.db (atas, tarefas, auditoria), backups, logs e demo/ (fora do controle de versão)
-├── requirements.txt
-├── requirements-dev.txt  # só desenvolvimento (Playwright, para as capturas de tela)
+├── data/           # agenteht.db (atas, tarefas, auditoria), backups, logs e demo/ (fora do controle de versão, exceto data/demo/demo.db)
+├── streamlit_app.py      # entrada da demo pública (liga o modo demonstração no código)
+├── requirements.txt      # só a demo pública e a interface
+├── requirements-completo.txt  # agente completo (Gemini, Teams, gravações)
+├── requirements-dev.txt  # desenvolvimento (agente completo, pytest e Playwright)
 ├── .env.example    # modelo de variáveis de ambiente
 └── README.md
 ```
@@ -212,7 +214,7 @@ AgenteHT/
 .\venv\Scripts\Activate.ps1
 
 # 2. Instalar as dependências
-pip install -r requirements.txt
+pip install -r requirements-completo.txt   # para os testes: requirements-dev.txt
 
 # 3. Configurar a chave da API
 copy .env.example .env
@@ -1198,17 +1200,24 @@ python src/main.py interface --demo   # gera, se faltar, e abre a interface
   e-mails `@exemplo.com`, riscos de severidades diversas, cartões de exemplo
   do Trello e uma cadeia de auditoria real, gerada pelos próprios módulos.
   Gerar de novo recria o mesmo conjunto.
-- **Pasta própria:** tudo fica em `data/demo/` (banco, backups, logs,
-  responsáveis), sem tocar em `data/agenteht.db`, `output/`, `transcricoes/`
-  ou `config/`.
+- **Cópia por sessão:** `data/demo/demo.db` é só o modelo. Cada visitante usa
+  uma cópia temporária, apagada depois de uma hora sem uso; nada persiste nem
+  aparece para outra pessoa. `data/agenteht.db`, `output/`, `transcricoes/` e
+  `config/` nunca são tocados.
+- **Sem segredos:** o `.env` nunca é lido e as variáveis de chave saem do
+  processo.
 - **Nada sai da máquina:**
-  - qualquer requisição HTTP do processo (Trello, n8n, Gemini) é bloqueada;
-  - aprovar, mudar status, rejeitar e excluir mostram o resultado simulado
-    de e-mail e cartões;
-  - a página **Nova reunião** fica desabilitada, com a explicação.
-- **Aviso na tela:** uma faixa fixa "MODO DEMONSTRAÇÃO — dados fictícios"
-  fica no topo de todas as páginas.
-- **Ativação:** `AGENTEHT_DEMO=1` no ambiente ou `interface --demo`.
+  - requisições via `requests` e `httpx` (Trello, n8n, Gemini) são bloqueadas;
+  - upload, análise, e-mail, gravação em `output/`, exclusão e retenção ficam
+    "indisponíveis na demonstração", no nível do código;
+  - aprovar, mudar status e rejeitar mostram o resultado simulado;
+  - a página **Nova reunião** mostra uma reunião de exemplo e a ata pronta.
+- **Aviso na tela:** a faixa "Demonstração com dados fictícios. Nenhum dado
+  real é armazenado ou enviado." fica no topo de todas as páginas.
+- **Ativação:** `AGENTEHT_DEMO=1` no ambiente, `interface --demo` ou
+  `streamlit run streamlit_app.py` (a entrada do Streamlit Community Cloud).
+- **Antes de publicar:** `python scripts/verificar_segredos.py` (e
+  `--historico`) falha se achar segredo ou dado pessoal.
 
 As capturas de tela da interface ficam em [`docs/img/`](docs/img/).
 

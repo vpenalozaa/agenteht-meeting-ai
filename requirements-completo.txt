@@ -1,0 +1,6 @@
+# Agente completo (análise com o Gemini, Teams, gravações, Trello, n8n).
+-r requirements.txt
+openai-agents
+google-genai
+imageio-ffmpeg
+python-docx

@@ -250,7 +250,7 @@ def inserir(
 def _arquivo_de_log():
     import database
 
-    return database.DB_PATH.parent / "auditoria.log"
+    return database.caminho().parent / "auditoria.log"
 
 
 def avisar_falha(evento: str, erro: BaseException) -> None:
@@ -289,7 +289,7 @@ def registrar(
         import database
 
         database.inicializar_banco()
-        with closing(sqlite3.connect(database.DB_PATH, timeout=10, isolation_level=None)) as conexao:
+        with closing(sqlite3.connect(database.caminho(), timeout=10, isolation_level=None)) as conexao:
             conexao.execute("BEGIN IMMEDIATE")
             try:
                 inserir(conexao, evento, entidade, entidade_id, detalhes)
@@ -322,7 +322,7 @@ def _abrir() -> sqlite3.Connection:
     import database
 
     database.inicializar_banco()
-    conexao = sqlite3.connect(database.DB_PATH)
+    conexao = sqlite3.connect(database.caminho())
     conexao.row_factory = sqlite3.Row
     return conexao
 

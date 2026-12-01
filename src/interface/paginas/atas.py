@@ -46,7 +46,8 @@ def _opcao_producao(total: int, chave: str) -> tuple[bool, int | None, bool]:
     Devolve (producao, confirmar_total, ok)."""
     producao = st.checkbox(
         "Enviar aos destinatários reais", value=False, key=f"producao_{chave}",
-        help="Desmarcado, vale o modo teste: tudo vai para o endereço de teste do .env.",
+        help=None if servicos.modo_demo() else
+        "Desmarcado, vale o modo teste: tudo vai para o endereço de teste do .env.",
     )
     confirmado = st.checkbox(f"Confirmo: {total} pessoa(s) vão receber a ata", value=False,
                              key=f"confirma_envio_{chave}")
@@ -65,9 +66,10 @@ def _erro_de_confirmacao(total: int) -> None:
 def _aprovar(ata_id: int, total: int) -> None:
     st.caption("Grava a aprovação e dispara as ações automáticas: e-mail (n8n) e, se pedido, cartões no Trello.")
     with st.form(f"aprovar_{ata_id}", border=False):
-        por = st.text_input("Aprovado por", value=revisao.revisor_padrao())
+        por = st.text_input("Aprovado por", value=revisao.revisor_padrao(), disabled=servicos.modo_demo())
         trello = st.checkbox("Criar os cartões no Trello",
-                             help="Também ligado por TRELLO_ENVIO_AUTOMATICO=1 no .env.")
+                             help=None if servicos.modo_demo() else
+                             "Também ligado por TRELLO_ENVIO_AUTOMATICO=1 no .env.")
         producao, confirmar_total, ok = _opcao_producao(total, f"aprovar_{ata_id}")
         if not st.form_submit_button("✅ Aprovar", type="primary"):
             return
@@ -90,7 +92,7 @@ def _aprovar(ata_id: int, total: int) -> None:
 def _reenviar(ata_id: int, total: int) -> None:
     st.caption("Gera o HTML de novo e avisa o n8n, com as mesmas regras do envio normal. Fica na auditoria.")
     with st.form(f"reenviar_{ata_id}", border=False):
-        por = st.text_input("Pedido por", value=revisao.revisor_padrao())
+        por = st.text_input("Pedido por", value=revisao.revisor_padrao(), disabled=servicos.modo_demo())
         producao, confirmar_total, ok = _opcao_producao(total, f"reenviar_{ata_id}")
         if not st.form_submit_button("📨 Reenviar e-mail"):
             return
@@ -120,6 +122,9 @@ def _destinatarios(registro) -> None:
         comum.mostrar_erro(erro)
     if registro.status_revisao != "rascunho":
         return
+    if servicos.modo_demo():
+        st.caption("✏️ Editar destinatários: indisponível na demonstração (nenhum e-mail digitado é guardado).")
+        return
     with st.expander("✏️ Editar destinatários"):
         chave = f"destinos_{registro.id}"
         texto = st.text_area("Enviar a ata para", value="\n".join(registro.destinatarios), key=chave,
@@ -145,7 +150,7 @@ def _rejeitar(ata_id: int) -> None:
     st.caption("As tarefas em aberto viram canceladas e os cartões são arquivados. A ata sai da memória do agente.")
     with st.form(f"rejeitar_{ata_id}", border=False):
         motivo = st.text_area("Motivo da rejeição (obrigatório)", placeholder="Ex.: responsáveis trocados na transcrição")
-        por = st.text_input("Rejeitado por", value=revisao.revisor_padrao())
+        por = st.text_input("Rejeitado por", value=revisao.revisor_padrao(), disabled=servicos.modo_demo())
         if not st.form_submit_button("🚫 Rejeitar", type="secondary"):
             return
     if not motivo.strip():
@@ -156,7 +161,7 @@ def _rejeitar(ata_id: int) -> None:
         return
     mensagens = [("success", f"Ata #{ata_id} rejeitada. Tarefas canceladas: {resultado.canceladas}.")]
     if resultado.simulado:
-        mensagens.append(("info", "Cartões do Trello: arquivamento simulado (modo demonstração)."))
+        mensagens.append(("info", "Cartões do Trello: arquivamento simulado (Trello indisponível na demonstração)."))
     elif resultado.cartoes_arquivados:
         mensagens.append(("success", f"Cartões arquivados no Trello: {resultado.cartoes_arquivados}."))
     mensagens += [("warning", aviso) for aviso in resultado.avisos]
@@ -166,6 +171,12 @@ def _rejeitar(ata_id: int) -> None:
 
 
 def _excluir(ata_id: int) -> None:
+    if servicos.modo_demo():
+        st.info("Exclusão indisponível na demonstração. Na instalação local, ela apaga a ata, as "
+                "tarefas, os HTMLs e a transcrição em cache, com backup antes e confirmação dupla.",
+                icon="🧪")
+        st.button("🗑️ Excluir definitivamente", disabled=True, key=f"perigo_excluir_{ata_id}")
+        return
     st.warning(
         "Apaga a ata e as tarefas dela, arquiva os cartões no Trello e apaga os HTMLs e a "
         "transcrição em cache. Um backup do banco é feito antes. **Não dá para desfazer pela interface.**",

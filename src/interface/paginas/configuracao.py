@@ -29,7 +29,43 @@ def _estado_sim_nao(valor: str) -> str:
     return valor
 
 
+def _render_demo() -> None:
+    """Na demonstração: só o estado "demo" e descrições gerais (sem variáveis,
+    caminhos ou valores de configuração)."""
+    comum.titulo("Configuração e governança", "Estado da demonstração e os controles de privacidade do produto.")
+    itens = comum.ler("configuracao_segura")
+    comum.secao("Estado", "Esta é uma demonstração pública com dados fictícios.", "🧪")
+    for grupo in dict.fromkeys(i.grupo for i in itens):
+        with st.container(border=True):
+            st.markdown(f"**{grupo}**")
+            st.dataframe(
+                pd.DataFrame([{"Item": i.nome, "Estado": _estado_sim_nao(i.valor)} for i in itens if i.grupo == grupo]),
+                hide_index=True, width="stretch",
+            )
+    comum.secao("Governança", "Como o produto trata os dados das reuniões na instalação real.", "📘")
+    with st.container(border=True):
+        st.markdown(GOVERNANCA_RESUMIDA)
+
+
+GOVERNANCA_RESUMIDA = """
+- **Revisão humana:** a ata gerada pela IA nasce como rascunho. Nada é enviado (e-mail,
+  quadro de tarefas, cobrança) antes da aprovação de uma pessoa.
+- **Auditoria:** cada ação vira um registro append-only com cadeia de hashes SHA-256; o
+  registro guarda ids, contagens e e-mails mascarados, nunca o conteúdo das reuniões.
+- **Anonimização opcional:** e-mails, telefones, CPFs, CNPJs, nomes e termos sensíveis viram
+  marcadores antes do envio ao modelo de IA.
+- **Retenção e exclusão:** transcrições, HTMLs e backups têm prazo de guarda; a exclusão a
+  pedido do titular apaga a ata e o que deriva dela.
+- **Envio seguro de e-mail:** modo teste por padrão; produção só com confirmação explícita.
+
+O documento completo de governança (fluxo de dados, riscos e LGPD) está no repositório.
+"""
+
+
 def render() -> None:
+    if servicos.modo_demo():
+        _render_demo()
+        return
     comum.titulo(
         "Configuração e governança",
         "Estado da configuração (sem valores de chaves, tokens ou senhas) e os controles de privacidade.",
