@@ -1,8 +1,10 @@
 """Interface web local do AgenteHT (Streamlit).
 
-    streamlit run src/interface/app.py           # dados reais
-    python src/main.py interface                 # o mesmo, só em 127.0.0.1
+    python src/main.py interface                 # dados reais, só em 127.0.0.1
     python src/main.py interface --demo          # banco de demonstração, sem chamadas externas
+
+Não rode este arquivo direto com `streamlit run`: sem --server.address
+127.0.0.1 o Streamlit escuta em todas as interfaces de rede, e não há login.
 
 Toda regra de negócio vem da camada de serviços (servicos.py); as páginas só
 mostram dados e chamam as ações.

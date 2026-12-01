@@ -296,11 +296,35 @@ def test_script_gerar_dados_demo(banco_demo, monkeypatch, capsys):
     assert "cadeia íntegra" in capsys.readouterr().out
 
 
-def test_config_do_streamlit_so_local_e_sem_telemetria():
+@pytest.mark.parametrize("argumentos", [[], ["--demo"], ["--porta", "8600"], ["--demo", "--porta", "8600"]])
+def test_comando_local_sempre_passa_127_0_0_1(argumentos, monkeypatch, banco_demo):
+    # O config.toml não fixa mais o endereço: a linha de comando é a única trava local.
+    chamadas = []
+    monkeypatch.setattr(main.subprocess, "call", lambda cmd, cwd=None, env=None: chamadas.append(cmd) or 0)
+    monkeypatch.setenv("AGENTEHT_DEMO_DB", str(banco_demo))
+
+    assert main.comando_interface(argumentos) == 0
+
+    [comando] = chamadas
+    assert comando.count("--server.address") == 1
+    assert comando[comando.index("--server.address") + 1] == "127.0.0.1"
+    assert comando[comando.index("--browser.gatherUsageStats") + 1] == "false"
+    porta = "8600" if "--porta" in argumentos else "8501"
+    assert comando[comando.index("--server.port") + 1] == porta
+
+
+def test_config_do_streamlit_nao_fixa_o_endereco_do_servidor():
     import tomllib
 
     config = tomllib.loads((RAIZ / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
-    assert config["server"]["address"] == "127.0.0.1"
+    assert "address" not in config["server"]  # a nuvem controla o endereço
+    assert "server.address" not in config
+
+
+def test_config_do_streamlit_sem_telemetria_e_com_temas():
+    import tomllib
+
+    config = tomllib.loads((RAIZ / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
     assert config["browser"]["gatherUsageStats"] is False
     # Etapa 6b: tema escuro azul-noite e claro coerente, fontes servidas pelo app.
     assert config["theme"]["dark"]["primaryColor"] == "#3B82F6"

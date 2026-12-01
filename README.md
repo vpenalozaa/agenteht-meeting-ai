@@ -194,7 +194,7 @@ AgenteHT/
 ├── n8n/            # workflows do n8n: envio da ata e cobrança de tarefas vencidas
 ├── config/         # exemplos de responsaveis.json e termos_sensiveis.txt (os reais ficam fora do git)
 ├── scripts/        # agendar_followup.ps1, gerar_dados_demo.py e capturar_telas.py (prints da interface)
-├── .streamlit/     # config.toml da interface: só 127.0.0.1, sem telemetria, temas escuro/claro, fontes locais
+├── .streamlit/     # config.toml da interface: sem telemetria, temas escuro/claro, fontes locais
 ├── docs/           # GOVERNANCA.md (fluxo de dados, controles, LGPD), exemplo de ata e img/ (prints da interface)
 ├── assets/         # logo usada na ata em HTML
 ├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
@@ -1117,11 +1117,14 @@ Ela usa a camada de serviços (`src/servicos.py`), a mesma que a CLI usa em
 python src/main.py interface               # http://127.0.0.1:8501, com os seus dados
 python src/main.py interface --demo        # modo demonstração
 python src/main.py interface --porta 8600  # outra porta
-streamlit run src/interface/app.py         # equivalente (usa .streamlit/config.toml)
 ```
 
-Ela só escuta em `127.0.0.1` e a telemetria do Streamlit fica desligada
-(`browser.gatherUsageStats = false`).
+O comando passa `--server.address 127.0.0.1` ao Streamlit, então a interface
+só escuta na própria máquina, com a telemetria desligada
+(`browser.gatherUsageStats = false`). O `.streamlit/config.toml` não fixa o
+endereço, porque a nuvem precisa controlá-lo. Por isso, **não** rode
+`streamlit run src/interface/app.py` direto: sem essa opção, o Streamlit
+escuta em todas as interfaces de rede, com os seus dados e sem login.
 
 ![Painel da interface no modo demonstração](docs/img/interface_painel.png)
 
@@ -1336,3 +1339,8 @@ As capturas de tela da interface ficam em [`docs/img/`](docs/img/).
 
 > Status atual: **Fase 4 em andamento — importação de transcrições do Teams
 > (`.vtt` e `.docx`) concluída; integração via Graph API pendente.**
+
+## Licença
+
+Distribuído sob a licença MIT. Veja [`LICENSE`](LICENSE). As fontes embarcadas
+(Inter e JetBrains Mono) seguem a SIL OFL 1.1, com as licenças junto dos arquivos.

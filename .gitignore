@@ -83,5 +83,8 @@ config/responsaveis.json
 # o config/termos_sensiveis.exemplo.txt, com termos fictícios, é versionado
 config/termos_sensiveis.txt
 
+# Nomes reais para scripts/verificar_segredos.py --nomes (nunca versionar)
+nomes_reais.txt
+
 # Segredos do Streamlit (a interface não usa, mas nunca versionar)
 .streamlit/secrets.toml
