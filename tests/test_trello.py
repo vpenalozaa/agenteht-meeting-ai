@@ -98,7 +98,7 @@ def api(monkeypatch):
 def ambiente(monkeypatch):
     """Credenciais e listas falsas; o .env real nunca é lido."""
     monkeypatch.setattr(trello, "_carregar_env", lambda: None)
-    monkeypatch.setattr(main, "load_dotenv", lambda *args, **kwargs: False)
+    monkeypatch.setattr(main, "carregar_env", lambda *args, **kwargs: False)
     monkeypatch.setenv("TRELLO_API_KEY", CHAVE)
     monkeypatch.setenv("TRELLO_TOKEN", TOKEN)
     monkeypatch.setenv("TRELLO_LISTA_A_FAZER", LISTA_A_FAZER)

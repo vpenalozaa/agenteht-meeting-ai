@@ -1,9 +1,9 @@
-openai-agents
+# Demo pública e interface (Streamlit Community Cloud instala só este arquivo).
+# Nada de IA, Trello ou e-mail aqui: na demo tudo isso fica indisponível.
+# Para o agente completo: pip install -r requirements-completo.txt
+streamlit
+pandas
 pydantic
 python-dotenv
 requests
-google-genai
-imageio-ffmpeg
-python-docx
-pytest
-streamlit
+httpx

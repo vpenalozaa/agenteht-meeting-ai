@@ -72,6 +72,23 @@ from similaridade import parear
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "agenteht.db"
 
+# Modo demonstração: cada sessão da interface usa a própria cópia do banco.
+# O resolvedor (registrado por demo.ativar) devolve o banco da sessão atual,
+# ou None fora de uma sessão; aí vale DB_PATH.
+_resolvedor = None
+
+
+def definir_resolvedor(funcao) -> None:
+    global _resolvedor
+    _resolvedor = funcao
+
+
+def caminho() -> Path:
+    """O banco em uso agora: o da sessão de demonstração ou DB_PATH."""
+    if _resolvedor is not None and (proprio := _resolvedor()) is not None:
+        return Path(proprio)
+    return DB_PATH
+
 # Status que ainda esperam ação: só estes podem estar "vencidos".
 STATUS_EM_ABERTO = (StatusTarefa.PENDENTE, StatusTarefa.EM_ANDAMENTO)
 
@@ -230,8 +247,8 @@ def normalizar(texto: str) -> str:
 
 
 def _conectar() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conexao = sqlite3.connect(DB_PATH)
+    caminho().parent.mkdir(parents=True, exist_ok=True)
+    conexao = sqlite3.connect(caminho())
     conexao.row_factory = sqlite3.Row
     # O SQLite só aplica chaves estrangeiras com isto ligado, por conexão.
     conexao.execute("PRAGMA foreign_keys = ON")
@@ -611,7 +628,7 @@ def criar_backup(base: Path) -> Path:
         numero += 1
         destino = base.with_stem(f"{base.stem}_{numero}")
     with closing(
-        sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
+        sqlite3.connect(f"file:{caminho().as_posix()}?mode=ro", uri=True)
     ) as origem, closing(sqlite3.connect(destino)) as copia:
         origem.backup(copia)
     return destino
@@ -620,15 +637,15 @@ def criar_backup(base: Path) -> Path:
 def caminho_backup_migracao(momento: datetime | None = None) -> Path:
     """data/backups/agenteht_AAAAMMDD_HHMMSS_antes_migracao.db"""
     momento = momento or datetime.now()
-    nome = f"{DB_PATH.stem}_{momento:%Y%m%d_%H%M%S}_antes_migracao.db"
-    return DB_PATH.parent / "backups" / nome
+    nome = f"{caminho().stem}_{momento:%Y%m%d_%H%M%S}_antes_migracao.db"
+    return caminho().parent / "backups" / nome
 
 
 def _precisa_backup_antes_de_migrar() -> bool:
     """O banco existe, tem a tabela de atas e falta algo das etapas 3, 4, 5a ou 6c."""
-    if not DB_PATH.is_file():
+    if not caminho().is_file():
         return False
-    with closing(sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)) as conexao:
+    with closing(sqlite3.connect(f"file:{caminho().as_posix()}?mode=ro", uri=True)) as conexao:
         if not _colunas(conexao, "reunioes"):
             return False  # banco vazio: nada a proteger
         return (

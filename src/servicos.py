@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from dotenv import load_dotenv
+import ambiente
 
 import anonimizacao
 import auditoria
@@ -45,6 +45,7 @@ from models import Ata, StatusTarefa
 _RAIZ = Path(__file__).resolve().parent.parent
 _VALORES_LIGADO = {"1", "true", "sim", "s", "yes", "on"}
 VAR_ENVIO_AUTOMATICO = "TRELLO_ENVIO_AUTOMATICO"
+INDISPONIVEL = "indisponível na demonstração"
 
 
 class ServicoError(Exception):
@@ -56,12 +57,18 @@ class OperacaoBloqueadaError(ServicoError):
 
 
 def _carregar_env() -> None:
-    """Lê o .env da raiz do projeto (sem sobrescrever o ambiente). Os testes trocam."""
-    load_dotenv(_RAIZ / ".env")
+    """Lê o .env (nunca no modo demonstração: veja ambiente.py). Os testes trocam."""
+    ambiente.carregar_env()
 
 
 def modo_demo() -> bool:
     return demo.ativo()
+
+
+def _bloquear_na_demo(acao: str) -> None:
+    """Trava no nível do serviço: a ação levanta OperacaoBloqueadaError na demo."""
+    if modo_demo():
+        raise OperacaoBloqueadaError(f"{acao}: indisponível na demonstração.")
 
 
 def _limpo(texto: str) -> str:
@@ -177,7 +184,7 @@ class ResultadoAprovacao:
 def _efeito_trello(relatorio: RelatorioEnvio) -> Efeito:
     if relatorio.simulado:
         return Efeito(True, f"{len(relatorio.criados)} cartão(ões) seriam criados no Trello "
-                            "(simulação: modo demonstração).", simulado=True)
+                            "(simulação: Trello indisponível na demonstração).", simulado=True)
     if relatorio.erros:
         return Efeito(False, _limpo(f"{len(relatorio.criados)} cartão(ões) criados; falhas: "
                                     + "; ".join(relatorio.erros)))
@@ -212,9 +219,11 @@ def _enviar_email(
     if modo_demo():
         simulacao = plano.descricao() if plano.enviar else plano.motivo
         return (
-            Efeito(True, "HTML gerado só na tela (modo demonstração: nenhum arquivo foi gravado).",
+            Efeito(True, "Gravar o HTML em output/: indisponível na demonstração (modo demonstração: "
+                          "o HTML só aparece na tela).",
                    simulado=True),
-            Efeito(True, _limpo("E-mail não enviado: modo demonstração (o n8n não é chamado). "
+            Efeito(True, _limpo("E-mail não enviado: indisponível na demonstração (modo demonstração: o n8n "
+                                "não é chamado). "
                                 f"Simulação — {simulacao}"), simulado=True),
         )
     try:
@@ -291,7 +300,9 @@ def reenviar_email(
 
 
 def definir_destinatarios(ata_id: int, texto, por: str | None = None) -> AtaRegistrada:
-    """Edição dos destinatários de um rascunho (validados e auditados)."""
+    """Edição dos destinatários de um rascunho (validados e auditados).
+    Indisponível na demonstração: nenhum e-mail digitado é guardado."""
+    _bloquear_na_demo("Editar destinatários")
     try:
         return revisao.definir_destinatarios(ata_id, texto, por)
     except validacao.DestinatariosError as erro:
@@ -323,7 +334,8 @@ def rejeitar_ata(ata_id: int, motivo: str, por: str | None = None) -> ResultadoR
 
 def excluir_ata(ata_id: int, confirmacao: int | str | None) -> privacidade.ResultadoExclusao:
     """Exclusão a pedido do titular. Exige `confirmacao` igual ao número da ata
-    (a interface pede para digitá-lo). Cartões: simulados no modo demonstração."""
+    (a interface pede para digitá-lo). Indisponível na demonstração."""
+    _bloquear_na_demo("Exclusão de ata")
     if str(confirmacao).strip() != str(ata_id):
         raise ServicoError(f"Para excluir, digite o número da ata ({ata_id}) para confirmar.")
     arquivar = demo.arquivamento_simulado if modo_demo() else None
@@ -467,6 +479,8 @@ def _definida(variavel: str) -> bool:
 def configuracao_segura() -> list[ItemConfiguracao]:
     """Estado da configuração sem expor valores: só sim/não, contagens, prazos
     e e-mails mascarados. Nunca devolve chave, token, senha ou URL completa."""
+    if modo_demo():
+        return configuracao_da_demo()
     _carregar_env()
     itens = []
 
@@ -513,8 +527,25 @@ def configuracao_segura() -> list[ItemConfiguracao]:
     return itens
 
 
+def configuracao_da_demo() -> list[ItemConfiguracao]:
+    """Na demonstração: só o estado "demo" e descrições gerais. Nada de nomes
+    de variáveis, caminhos ou valores de configuração."""
+    return [
+        ItemConfiguracao("Modo", "Modo de execução", "demo"),
+        ItemConfiguracao("Modo", "Dados", "fictícios, numa cópia temporária por sessão"),
+        ItemConfiguracao("Integrações", "IA (análise de reuniões)", INDISPONIVEL),
+        ItemConfiguracao("Integrações", "Quadro de tarefas (Trello)", INDISPONIVEL),
+        ItemConfiguracao("Integrações", "E-mail da ata e cobranças", INDISPONIVEL),
+        ItemConfiguracao("Governança", "Revisão humana", "sim"),
+        ItemConfiguracao("Governança", "Auditoria com cadeia de hashes", "sim"),
+        ItemConfiguracao("Governança", "Exclusão e retenção", INDISPONIVEL),
+    ]
+
+
 def simular_limpeza() -> privacidade.RelatorioExpurgo:
-    """O que `limpar-dados --aplicar` apagaria hoje (nada é apagado)."""
+    """O que `limpar-dados --aplicar` apagaria hoje (nada é apagado).
+    Indisponível na demonstração."""
+    _bloquear_na_demo("Retenção (limpar-dados)")
     try:
         return privacidade.planejar_expurgo()
     except privacidade.PrivacidadeError as erro:
@@ -576,10 +607,7 @@ def analisar_arquivo(
     regras de sempre: modo teste, ou produção com `producao` e
     `confirmar_total` igual ao número de destinatários.
     """
-    if modo_demo():
-        raise OperacaoBloqueadaError(
-            "Nova análise desabilitada no modo demonstração: ela chama o Gemini."
-        )
+    _bloquear_na_demo("Envio de arquivo e análise com o Gemini")
     try:
         emails = validacao.validar(destinatarios)
     except validacao.DestinatariosError as erro:

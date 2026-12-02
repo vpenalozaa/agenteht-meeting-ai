@@ -56,10 +56,10 @@ def _cnpj(base12: str, formatado: bool = True) -> str:
     return f"{t[:2]}.{t[2:5]}.{t[5:8]}/{t[8:12]}-{t[12:]}" if formatado else t
 
 
-CPF = _cpf("111444777")  # 111.444.777-35, exemplo clássico de CPF de teste
-CNPJ = _cnpj("112223330001")  # 11.222.333/0001-81, exemplo clássico de CNPJ de teste
+CPF = _cpf("111444777")  # 111.444.777-35, exemplo clássico de CPF de teste  # verificar-segredos: ficticio
+CNPJ = _cnpj("112223330001")  # 11.222.333/0001-81, exemplo clássico de CNPJ de teste  # verificar-segredos: ficticio
 EMAIL = "ana.souza@exemplo.com"
-TELEFONE = "(11) 98765-4321"
+TELEFONE = "(11) 98765-4321"  # verificar-segredos: ficticio
 TERMO = "Cliente Fictício Alfa"
 
 TRANSCRICAO = f"""\
@@ -80,8 +80,8 @@ def _sem_valores_reais(texto: str, extras=()) -> None:
 
 
 def test_cpf_e_cnpj_de_exemplo_sao_validos():
-    assert CPF == "111.444.777-35" and cpf_valido(CPF) and cpf_valido(_cpf("111444777", False))
-    assert CNPJ == "11.222.333/0001-81" and cnpj_valido(CNPJ) and cnpj_valido(_cnpj("112223330001", False))
+    assert CPF == "111.444.777-35" and cpf_valido(CPF) and cpf_valido(_cpf("111444777", False))  # verificar-segredos: ficticio
+    assert CNPJ == "11.222.333/0001-81" and cnpj_valido(CNPJ) and cnpj_valido(_cnpj("112223330001", False))  # verificar-segredos: ficticio
 
 
 @pytest.mark.parametrize("numero", ["111.444.777-36", "111.111.111-11", "123.456.789-00", "1114447773"])
@@ -105,8 +105,8 @@ def test_email_vira_marcador_estavel_sem_diferenciar_caixa():
 
 @pytest.mark.parametrize(
     "telefone",
-    ["(11) 98765-4321", "11 98765-4321", "+55 11 98765-4321", "+55 (11) 98765-4321",
-     "+5511987654321", "11987654321", "98765-4321", "3456-7890", "(21) 3456-7890"],
+    ["(11) 98765-4321", "11 98765-4321", "+55 11 98765-4321", "+55 (11) 98765-4321",  # verificar-segredos: ficticio
+     "+5511987654321", "11987654321", "98765-4321", "3456-7890", "(21) 3456-7890"],  # verificar-segredos: ficticio
 )
 def test_telefones_brasileiros_com_e_sem_ddd(telefone):
     assert Anonimizador().anonimizar(f"Ligue no {telefone} amanhã.") == "Ligue no [TELEFONE_1] amanhã."
@@ -114,7 +114,7 @@ def test_telefones_brasileiros_com_e_sem_ddd(telefone):
 
 def test_mesmo_telefone_em_formatos_diferentes_tem_o_mesmo_marcador():
     a = Anonimizador()
-    assert a.anonimizar("+55 (11) 98765-4321 e 11 98765-4321") == "[TELEFONE_1] e [TELEFONE_1]"
+    assert a.anonimizar("+55 (11) 98765-4321 e 11 98765-4321") == "[TELEFONE_1] e [TELEFONE_1]"  # verificar-segredos: ficticio
 
 
 @pytest.mark.parametrize("cpf", [CPF, _cpf("111444777", False), _cpf("529982247")])

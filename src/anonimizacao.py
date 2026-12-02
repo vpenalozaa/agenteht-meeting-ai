@@ -34,11 +34,11 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from dotenv import load_dotenv
+import ambiente
 from pydantic import BaseModel
 
 from database import normalizar
-from guardrails import PARTICULAS_NOME, _FALA, _parece_falante
+from falas import PARTICULAS_NOME, _FALA, _parece_falante
 
 _RAIZ = Path(__file__).resolve().parent.parent
 ARQUIVO_TERMOS = _RAIZ / "config" / "termos_sensiveis.txt"
@@ -78,8 +78,8 @@ _VARIANTES = {
 
 
 def _carregar_env() -> None:
-    """Lê o .env da raiz do projeto (sem sobrescrever o ambiente). Os testes trocam."""
-    load_dotenv(_RAIZ / ".env")
+    """Lê o .env (nunca no modo demonstração: veja ambiente.py). Os testes trocam."""
+    ambiente.carregar_env()
 
 
 def anonimizacao_ligada() -> bool:

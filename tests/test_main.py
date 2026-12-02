@@ -54,7 +54,7 @@ def cli(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(main.requests, "post", cli.post)
     # Sem ler o .env real: a URL do webhook só vem do ambiente do teste.
-    monkeypatch.setattr(main, "load_dotenv", lambda *args, **kwargs: False)
+    monkeypatch.setattr(main, "carregar_env", lambda *args, **kwargs: False)
     monkeypatch.delenv("N8N_WEBHOOK_URL", raising=False)
     # Estes testes cobrem o envio logo após gerar a ata: revisão humana
     # desligada (com ela ligada, o envio só acontece na aprovação).
@@ -90,11 +90,11 @@ def test_webhook_recebe_o_arquivo_o_assunto_e_os_destinatarios(cli, capsys):
 
 
 def test_url_do_webhook_vem_da_variavel_de_ambiente(cli, monkeypatch):
-    monkeypatch.setenv("N8N_WEBHOOK_URL", "http://n8n.interno:5678/webhook/outra-ata")
+    monkeypatch.setenv("N8N_WEBHOOK_URL", "http://n8n.interno:5678/webhook/outra-ata")  # verificar-segredos: ficticio
 
     assert main.main() == 0
 
-    assert [url for url, _ in cli.chamadas] == ["http://n8n.interno:5678/webhook/outra-ata"]
+    assert [url for url, _ in cli.chamadas] == ["http://n8n.interno:5678/webhook/outra-ata"]  # verificar-segredos: ficticio
 
 
 def test_variavel_de_ambiente_vazia_usa_a_url_padrao(cli, monkeypatch):

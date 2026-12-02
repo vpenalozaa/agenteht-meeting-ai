@@ -5,12 +5,14 @@ from pathlib import Path
 import streamlit as st
 
 import anonimizacao
+import demo
 import destinatarios
 import revisao
 import servicos
 from interface import comum, tema
 
 FORMATOS = ["txt", "vtt", "docx", "mp3", "wav", "m4a", "ogg", "mp4", "mov", "mkv", "webm"]
+CHAVE_EXEMPLO = "nova_reuniao_ver_exemplo"
 MIDIA = {".mp3", ".wav", ".m4a", ".ogg", ".mp4", ".mov", ".mkv", ".webm"}
 
 
@@ -18,15 +20,7 @@ def render() -> None:
     comum.titulo("Nova reunião", "Envie a transcrição ou a gravação para gerar a ata.")
 
     if servicos.modo_demo():
-        st.info(
-            "**Desabilitada no modo demonstração.** A análise envia a reunião ao Gemini, e o "
-            "modo demonstração bloqueia qualquer chamada externa. Veja as atas de exemplo na "
-            "página Atas.",
-            icon="🧪",
-        )
-        st.file_uploader("Arquivo da reunião", type=FORMATOS, disabled=True)
-        st.text_area("Enviar a ata para", disabled=True)
-        st.button("Analisar", disabled=True, type="primary")
+        _exemplo_da_demo()
         return
 
     st.warning(
@@ -107,12 +101,32 @@ def render() -> None:
     comum.mostrar_ata(resultado.ata)
 
 
+def _exemplo_da_demo() -> None:
+    """Demonstração: sem upload e sem destinatários. Mostra uma reunião fictícia
+    e a ata pronta que o agente gera para ela (nada vai ao Gemini)."""
+    st.info(
+        "**Envio de arquivo indisponível na demonstração.** Veja abaixo uma reunião de "
+        "exemplo (fictícia) e o resultado que o agente gera para ela. Nada é enviado ao Gemini.",
+        icon="🧪",
+    )
+    comum.secao("Reunião de exemplo", "Transcrição fictícia no formato \"Nome: fala\".", "🎙️")
+    st.code(demo.TRANSCRICAO_EXEMPLO, language=None, wrap_lines=True)
+    if st.button("Ver resultado de exemplo", type="primary"):
+        st.session_state[CHAVE_EXEMPLO] = True
+    if not st.session_state.get(CHAVE_EXEMPLO):
+        return
+    comum.mostrar(tema.selo("rascunho"))
+    st.success("Ata de exemplo pronta (gerada antes, com dados fictícios). Na instalação real, ela "
+               "nasce como rascunho e só tem efeito depois da revisão humana.", icon="✅")
+    comum.mostrar_ata(demo.ata_de_exemplo())
+
+
 def _opcoes_de_envio() -> dict:
     """Destinatários e opções de envio; "pronto" diz se dá para analisar."""
     with st.container(border=True):
         texto = st.text_area(
             "Enviar a ata para",
-            placeholder="ana@empresa.com, bruno@empresa.com",
+            placeholder="ana@exemplo.com, bruno@exemplo.com",
             help=f"E-mails separados por vírgula, ponto e vírgula ou quebra de linha (até "
                  f"{destinatarios.MAX_DESTINATARIOS}). O e-mail só sai depois da aprovação.",
         )

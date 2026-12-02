@@ -21,6 +21,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+import ambiente  # noqa: E402
 import anonimizacao  # noqa: E402
 import database  # noqa: E402
 import demo  # noqa: E402
@@ -66,9 +67,11 @@ def _isolar(tmp_path, monkeypatch):
     monkeypatch.setattr(privacidade, "PASTA_SAIDA", tmp_path / "output")
     monkeypatch.setattr(anonimizacao, "ARQUIVO_TERMOS", tmp_path / "config" / "termos_sensiveis.txt")
     monkeypatch.setattr(followup, "ARQUIVO_RESPONSAVEIS", tmp_path / "config" / "responsaveis.json")
-    for modulo in (revisao, anonimizacao, privacidade, trello, followup, notificacao, demo, servicos):
+    # O .env real nunca é lido: ambiente.carregar_env aponta para um arquivo que não existe.
+    monkeypatch.setattr(ambiente, "ARQUIVO_ENV", tmp_path / "sem.env")
+    for modulo in (revisao, anonimizacao, privacidade, trello, followup, notificacao, servicos):
         monkeypatch.setattr(modulo, "_carregar_env", lambda: None)
-    monkeypatch.setattr(main, "load_dotenv", lambda *args, **kwargs: False)
+    monkeypatch.setattr(main, "carregar_env", lambda *args, **kwargs: False)
     for variavel in _VARIAVEIS:
         monkeypatch.delenv(variavel, raising=False)
     monkeypatch.setattr(requests.Session, "request", _sem_rede)
@@ -76,3 +79,4 @@ def _isolar(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "send", _sem_rede)
     yield
     demo.desativar()
+    ambiente.destravar_demo()

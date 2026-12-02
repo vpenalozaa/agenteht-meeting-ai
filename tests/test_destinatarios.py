@@ -99,7 +99,7 @@ def test_lista_vazia_e_valida():
 def test_rejeita_formato_invalido_com_mensagem_clara(invalido):
     with pytest.raises(destinatarios.DestinatariosError, match="inválido") as erro:
         destinatarios.validar(f"{ANA}, {invalido}")
-    assert "nome@empresa.com" in str(erro.value)
+    assert "nome@exemplo.com" in str(erro.value)
 
 
 def test_mensagem_de_erro_nao_mostra_o_email_inteiro():

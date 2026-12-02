@@ -39,8 +39,26 @@ def banco_demo(tmp_path, monkeypatch):
     return banco
 
 
+def _banco_da_sessao() -> Path:
+    """A cópia temporária da sessão do AppTest (Etapa 7: uma por sessão)."""
+    [banco] = demo.sessoes().values()
+    return banco
+
+
 @pytest.fixture
-def app(banco_demo):
+def app(banco_demo, monkeypatch):
+    at = AppTest.from_file(APP, default_timeout=TEMPO).run()
+    # Fora da sessão do Streamlit (aqui, no teste), vale DB_PATH: aponta para a cópia da sessão.
+    monkeypatch.setattr(database, "DB_PATH", _banco_da_sessao())
+    return at
+
+
+@pytest.fixture
+def app_local(tmp_path, monkeypatch):
+    """Interface fora da demo, com o banco fictício como se fosse o local."""
+    banco = tmp_path / "local" / "agenteht.db"
+    demo.gerar(banco)
+    monkeypatch.setattr(database, "DB_PATH", banco)
     return AppTest.from_file(APP, default_timeout=TEMPO).run()
 
 
@@ -64,12 +82,13 @@ def _botao(at, rotulo):
 @pytest.mark.parametrize("pagina", PAGINAS)
 def test_cada_pagina_abre_sem_erro_e_com_a_faixa_da_demo(app, pagina):
     _ir(app, pagina)
-    assert "MODO DEMONSTRAÇÃO — dados fictícios" in _textos(app)
+    assert "Demonstração com dados fictícios. Nenhum dado real é armazenado ou enviado." in _textos(app)
     assert not app.error
 
 
-def test_a_interface_usa_o_banco_da_demo(app, banco_demo):
-    assert database.DB_PATH == banco_demo
+def test_a_interface_usa_uma_copia_do_banco_da_demo(app, banco_demo):
+    sessao = _banco_da_sessao()
+    assert sessao != banco_demo and sessao.read_bytes() == banco_demo.read_bytes()
 
 
 def test_painel_mostra_os_kpis(app):
@@ -81,10 +100,15 @@ def test_painel_mostra_os_kpis(app):
     assert "Últimas atividades" in _textos(app)
 
 
-def test_nova_reuniao_desabilitada_na_demo(app):
+def test_nova_reuniao_na_demo_mostra_o_exemplo_sem_upload(app):
     _ir(app, "🎙️ Nova reunião")
-    assert "Desabilitada no modo demonstração" in _textos(app)
-    assert _botao(app, "Analisar").disabled
+    assert "Envio de arquivo indisponível na demonstração" in _textos(app)
+    assert not app.get("file_uploader") and not app.text_area
+    assert not any(b.label == "Analisar" for b in app.button)
+
+    _botao(app, "Ver resultado de exemplo").click().run()
+    textos = _textos(app)
+    assert "Cliente Fictício Beta" in textos and "Cotar o servidor de homologação" in textos
 
 
 # ── Atas ──────────────────────────────────────────────────────────────────
@@ -105,7 +129,7 @@ def test_aprovar_um_rascunho_pela_interface(app):
 
     textos = _textos(app)
     assert f"Ata #{rascunho} aprovada" in textos
-    assert "E-mail não enviado: modo demonstração" in textos
+    assert "E-mail não enviado: indisponível na demonstração" in textos
     assert database.buscar_ata(rascunho).status_revisao == "aprovada"
 
 
@@ -124,7 +148,16 @@ def test_rejeitar_exige_motivo(app):
     assert database.buscar_ata(rascunho).status_revisao == "rejeitada"
 
 
-def test_excluir_exige_confirmacao_dupla(app):
+def test_excluir_indisponivel_na_demo(app):
+    ata_id = servicos.listar_atas("aprovada")[0].id
+    _abrir_ata(app, ata_id)
+    assert "Exclusão indisponível na demonstração" in _textos(app)
+    assert _botao(app, "🗑️ Excluir definitivamente").disabled
+    assert not any("Digite o número" in t.label for t in app.text_input)
+
+
+def test_excluir_exige_confirmacao_dupla(app_local):
+    app = app_local
     ata_id = servicos.listar_atas("aprovada")[0].id
     _abrir_ata(app, ata_id)
     assert _botao(app, "🗑️ Excluir definitivamente").disabled
@@ -162,7 +195,7 @@ def test_mudar_status_pela_interface_simula_o_trello(app):
 
     textos = _textos(app)
     assert f"Tarefa #{alvo.id}: pendente → em_andamento" in textos
-    assert "simulação: modo demonstração" in textos
+    assert "simulação: Trello indisponível na demonstração" in textos
     assert database.buscar_tarefa(alvo.id).status.value == "em_andamento"
 
 
@@ -197,7 +230,16 @@ def test_auditoria_sem_conteudo_de_reuniao(app):
         assert trecho not in detalhes
 
 
-def test_configuracao_nao_mostra_segredos(banco_demo, monkeypatch):
+def test_configuracao_na_demo_so_mostra_o_estado_demo(app):
+    _ir(app, "⚙️ Configuração e governança")
+    textos = _textos(app)
+    assert "demo" in textos and "indisponível na demonstração" in textos
+    for proibido in ("GEMINI_API_KEY", "TRELLO_", "AGENTEHT_", "FOLLOWUP_", ".env", "data/agenteht.db"):
+        assert proibido not in textos
+
+
+def test_configuracao_nao_mostra_segredos(tmp_path, monkeypatch):
+    # Fora da demo (na demo as variáveis nem existem): estado sem valores.
     segredos = {"GEMINI_API_KEY": "chave-gemini-ficticia-123", "TRELLO_TOKEN": "token-trello-ficticio-456",
                 "TRELLO_API_KEY": "chave-trello-ficticia-789", "FOLLOWUP_EMAIL_TESTE": "teste@exemplo.com"}
     for nome, valor in segredos.items():
@@ -256,7 +298,18 @@ def _checkbox(at, rotulo):
     return next(c for c in at.checkbox if c.label.startswith(rotulo))
 
 
-def test_atas_mostra_e_edita_os_destinatarios_do_rascunho(app):
+def test_atas_na_demo_nao_edita_destinatarios(app):
+    rascunho = servicos.listar_atas("rascunho")[0]
+    _abrir_ata(app, rascunho.id)
+    assert "Destinatários (3)" in _textos(app)
+    assert "Editar destinatários: indisponível na demonstração" in _textos(app)
+    assert not any(t.label == "Enviar a ata para" for t in app.text_area)
+    with pytest.raises(servicos.OperacaoBloqueadaError):
+        servicos.definir_destinatarios(rascunho.id, "nova.pessoa@exemplo.com")
+
+
+def test_atas_mostra_e_edita_os_destinatarios_do_rascunho(app_local):
+    app = app_local
     rascunho = servicos.listar_atas("rascunho")[0]
     _abrir_ata(app, rascunho.id)
     textos = _textos(app)
@@ -272,7 +325,8 @@ def test_atas_mostra_e_edita_os_destinatarios_do_rascunho(app):
         "nova.pessoa@exemplo.com", "outra.pessoa@exemplo.com")
 
 
-def test_atas_destinatario_invalido_bloqueia_o_salvamento(app):
+def test_atas_destinatario_invalido_bloqueia_o_salvamento(app_local):
+    app = app_local
     rascunho = servicos.listar_atas("rascunho")[0]
     _abrir_ata(app, rascunho.id)
     next(t for t in app.text_area if t.label == "Enviar a ata para").set_value("sem-arroba").run()
@@ -293,7 +347,7 @@ def test_aprovar_em_producao_exige_a_confirmacao(app):
     _botao(app, "✅ Aprovar").click().run()
     textos = _textos(app)
     assert database.buscar_ata(rascunho).status_revisao == "aprovada"
-    assert "E-mail não enviado: modo demonstração" in textos and "Produção: 3" in textos
+    assert "E-mail não enviado: indisponível na demonstração" in textos and "Produção: 3" in textos
 
 
 def test_reenviar_email_de_ata_aprovada_na_demo(app):

@@ -65,8 +65,15 @@ samples/**/*.ogg
 samples/reuniaoia-*
 
 # Histórico local de atas: JSON da Fase 2 e banco SQLite da Fase 3
-data/
-data/*.db
+data/*
+backups/
+*.db
+# Exceção única: o banco-modelo da demo pública, só com dados fictícios
+# (gerado por scripts/gerar_dados_demo.py e conferido por
+# scripts/verificar_segredos.py). Backups, logs e o resto de data/demo/ ficam fora.
+!data/demo/
+data/demo/*
+!data/demo/demo.db
 
 # Mapeamento real responsável → e-mail do follow-up (dados pessoais); só o
 # config/responsaveis.exemplo.json, com dados fictícios, é versionado
@@ -75,6 +82,9 @@ config/responsaveis.json
 # Termos sensíveis reais da anonimização (nomes de clientes, projetos...); só
 # o config/termos_sensiveis.exemplo.txt, com termos fictícios, é versionado
 config/termos_sensiveis.txt
+
+# Nomes reais para scripts/verificar_segredos.py --nomes (nunca versionar)
+nomes_reais.txt
 
 # Segredos do Streamlit (a interface não usa, mas nunca versionar)
 .streamlit/secrets.toml

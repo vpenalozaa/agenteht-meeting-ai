@@ -1,8 +1,10 @@
 """Interface web local do AgenteHT (Streamlit).
 
-    streamlit run src/interface/app.py           # dados reais
-    python src/main.py interface                 # o mesmo, só em 127.0.0.1
+    python src/main.py interface                 # dados reais, só em 127.0.0.1
     python src/main.py interface --demo          # banco de demonstração, sem chamadas externas
+
+Não rode este arquivo direto com `streamlit run`: sem --server.address
+127.0.0.1 o Streamlit escuta em todas as interfaces de rede, e não há login.
 
 Toda regra de negócio vem da camada de serviços (servicos.py); as páginas só
 mostram dados e chamam as ações.
@@ -17,6 +19,7 @@ if str(_SRC) not in sys.path:
 
 import streamlit as st  # noqa: E402
 
+import servicos  # noqa: E402
 from interface import comum  # noqa: E402
 from interface.paginas import (  # noqa: E402
     atas,
@@ -46,10 +49,16 @@ comum.preparar()
 with st.sidebar:
     escolha = st.radio("Navegação", list(PAGINAS), key="pagina", label_visibility="collapsed")
     st.divider()
-    st.caption(
-        "Interface local (127.0.0.1), sem login. O envio real do follow-up e a "
-        "limpeza de dados ficam na linha de comando."
-    )
+    if servicos.modo_demo():
+        st.caption(
+            "Demonstração com dados fictícios. Cada visitante usa uma cópia temporária, "
+            "apagada depois. Envio de arquivos, IA, Trello e e-mail: indisponíveis na demonstração."
+        )
+    else:
+        st.caption(
+            "Interface local (127.0.0.1), sem login. O envio real do follow-up e a "
+            "limpeza de dados ficam na linha de comando."
+        )
 
 PAGINAS[escolha]()
 comum.rodape()

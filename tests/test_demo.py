@@ -95,20 +95,25 @@ def test_gerar_nao_muda_o_banco_configurado(banco_demo):
 # ── Ativação e bloqueio ───────────────────────────────────────────────────
 
 
-def test_ativar_aponta_para_a_pasta_da_demo_e_desativar_desfaz(banco_demo):
+def test_ativar_usa_copia_temporaria_do_modelo_e_desativar_desfaz(banco_demo):
+    # Etapa 7: o banco-modelo só é copiado; tudo aponta para uma pasta temporária.
+    demo.gerar(banco_demo)
     antes = (database.DB_PATH, privacidade.PASTA_SAIDA, followup.ARQUIVO_RESPONSAVEIS)
 
-    demo.ativar(banco_demo)
+    processo = demo.ativar(banco_demo)
 
-    assert database.DB_PATH == banco_demo
-    assert privacidade.PASTA_SAIDA == banco_demo.parent / "output"
-    assert followup.ARQUIVO_RESPONSAVEIS == banco_demo.parent / "responsaveis.json"
+    pasta = processo.parent.parent
+    assert database.DB_PATH == processo != banco_demo
+    assert processo.read_bytes() == banco_demo.read_bytes()
+    assert privacidade.PASTA_SAIDA == pasta / "output"
+    assert followup.ARQUIVO_RESPONSAVEIS == pasta / "responsaveis.json"
     assert servicos.modo_demo() and demo.ativado()
 
     demo.desativar()
 
     assert (database.DB_PATH, privacidade.PASTA_SAIDA, followup.ARQUIVO_RESPONSAVEIS) == antes
     assert not demo.ativado() and not servicos.modo_demo()
+    assert not pasta.exists()  # a pasta temporária é apagada
 
 
 def test_variavel_liga_a_demo(monkeypatch):
@@ -173,16 +178,15 @@ def test_status_e_rejeicao_com_cartao_sao_simulados(banco_demo):
     assert rejeicao.simulado and rejeicao.cartoes_arquivados == 0 and rejeicao.canceladas >= 1
 
 
-def test_excluir_na_demo_simula_o_trello_e_guarda_backup_na_pasta_da_demo(banco_demo):
+def test_excluir_fica_indisponivel_na_demo(banco_demo):
+    # Etapa 7: exclusão bloqueada no nível do código (antes era simulada).
     _demo_ativa(banco_demo)
-    com_cartoes = next(a for a in servicos.listar_atas("aprovada")
-                       if any(t.trello_card_id for t in servicos.ver_ata(a.id).tarefas))
+    aprovada = servicos.listar_atas("aprovada")[0]
 
-    resultado = servicos.excluir_ata(com_cartoes.id, com_cartoes.id)
+    with pytest.raises(servicos.OperacaoBloqueadaError, match="indisponível na demonstração"):
+        servicos.excluir_ata(aprovada.id, aprovada.id)
 
-    assert resultado.aplicado and resultado.cartoes and resultado.cartoes_arquivados == 0
-    assert any("simulação" in a for a in resultado.avisos)
-    assert resultado.backup.parent == banco_demo.parent / "backups"
+    assert database.buscar_ata(aprovada.id).id == aprovada.id
 
 
 def test_nova_analise_bloqueada_na_demo(banco_demo):
@@ -203,7 +207,8 @@ def test_followup_simulado_da_demo_mascara_os_emails(banco_demo):
 def test_configuracao_mostra_o_modo_demo(banco_demo):
     _demo_ativa(banco_demo)
     estado = {i.nome: i.valor for i in servicos.configuracao_segura()}
-    assert estado["Modo demonstração"] == "sim"
+    # Etapa 7: na demo, só o estado "demo" e descrições gerais.
+    assert estado["Modo de execução"] == "demo"
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────
@@ -291,11 +296,35 @@ def test_script_gerar_dados_demo(banco_demo, monkeypatch, capsys):
     assert "cadeia íntegra" in capsys.readouterr().out
 
 
-def test_config_do_streamlit_so_local_e_sem_telemetria():
+@pytest.mark.parametrize("argumentos", [[], ["--demo"], ["--porta", "8600"], ["--demo", "--porta", "8600"]])
+def test_comando_local_sempre_passa_127_0_0_1(argumentos, monkeypatch, banco_demo):
+    # O config.toml não fixa mais o endereço: a linha de comando é a única trava local.
+    chamadas = []
+    monkeypatch.setattr(main.subprocess, "call", lambda cmd, cwd=None, env=None: chamadas.append(cmd) or 0)
+    monkeypatch.setenv("AGENTEHT_DEMO_DB", str(banco_demo))
+
+    assert main.comando_interface(argumentos) == 0
+
+    [comando] = chamadas
+    assert comando.count("--server.address") == 1
+    assert comando[comando.index("--server.address") + 1] == "127.0.0.1"
+    assert comando[comando.index("--browser.gatherUsageStats") + 1] == "false"
+    porta = "8600" if "--porta" in argumentos else "8501"
+    assert comando[comando.index("--server.port") + 1] == porta
+
+
+def test_config_do_streamlit_nao_fixa_o_endereco_do_servidor():
     import tomllib
 
     config = tomllib.loads((RAIZ / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
-    assert config["server"]["address"] == "127.0.0.1"
+    assert "address" not in config["server"]  # a nuvem controla o endereço
+    assert "server.address" not in config
+
+
+def test_config_do_streamlit_sem_telemetria_e_com_temas():
+    import tomllib
+
+    config = tomllib.loads((RAIZ / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
     assert config["browser"]["gatherUsageStats"] is False
     # Etapa 6b: tema escuro azul-noite e claro coerente, fontes servidas pelo app.
     assert config["theme"]["dark"]["primaryColor"] == "#3B82F6"

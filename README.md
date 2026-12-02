@@ -194,13 +194,15 @@ AgenteHT/
 ├── n8n/            # workflows do n8n: envio da ata e cobrança de tarefas vencidas
 ├── config/         # exemplos de responsaveis.json e termos_sensiveis.txt (os reais ficam fora do git)
 ├── scripts/        # agendar_followup.ps1, gerar_dados_demo.py e capturar_telas.py (prints da interface)
-├── .streamlit/     # config.toml da interface: só 127.0.0.1, sem telemetria, temas escuro/claro, fontes locais
+├── .streamlit/     # config.toml da interface: sem telemetria, temas escuro/claro, fontes locais
 ├── docs/           # GOVERNANCA.md (fluxo de dados, controles, LGPD), exemplo de ata e img/ (prints da interface)
 ├── assets/         # logo usada na ata em HTML
 ├── transcricoes/   # transcrições geradas das gravações e convertidas do Teams (fora do controle de versão)
-├── data/           # agenteht.db (atas, tarefas, auditoria), backups, logs e demo/ (fora do controle de versão)
-├── requirements.txt
-├── requirements-dev.txt  # só desenvolvimento (Playwright, para as capturas de tela)
+├── data/           # agenteht.db (atas, tarefas, auditoria), backups, logs e demo/ (fora do controle de versão, exceto data/demo/demo.db)
+├── streamlit_app.py      # entrada da demo pública (liga o modo demonstração no código)
+├── requirements.txt      # só a demo pública e a interface
+├── requirements-completo.txt  # agente completo (Gemini, Teams, gravações)
+├── requirements-dev.txt  # desenvolvimento (agente completo, pytest e Playwright)
 ├── .env.example    # modelo de variáveis de ambiente
 └── README.md
 ```
@@ -212,7 +214,7 @@ AgenteHT/
 .\venv\Scripts\Activate.ps1
 
 # 2. Instalar as dependências
-pip install -r requirements.txt
+pip install -r requirements-completo.txt   # para os testes: requirements-dev.txt
 
 # 3. Configurar a chave da API
 copy .env.example .env
@@ -1115,11 +1117,14 @@ Ela usa a camada de serviços (`src/servicos.py`), a mesma que a CLI usa em
 python src/main.py interface               # http://127.0.0.1:8501, com os seus dados
 python src/main.py interface --demo        # modo demonstração
 python src/main.py interface --porta 8600  # outra porta
-streamlit run src/interface/app.py         # equivalente (usa .streamlit/config.toml)
 ```
 
-Ela só escuta em `127.0.0.1` e a telemetria do Streamlit fica desligada
-(`browser.gatherUsageStats = false`).
+O comando passa `--server.address 127.0.0.1` ao Streamlit, então a interface
+só escuta na própria máquina, com a telemetria desligada
+(`browser.gatherUsageStats = false`). O `.streamlit/config.toml` não fixa o
+endereço, porque a nuvem precisa controlá-lo. Por isso, **não** rode
+`streamlit run src/interface/app.py` direto: sem essa opção, o Streamlit
+escuta em todas as interfaces de rede, com os seus dados e sem login.
 
 ![Painel da interface no modo demonstração](docs/img/interface_painel.png)
 
@@ -1198,17 +1203,24 @@ python src/main.py interface --demo   # gera, se faltar, e abre a interface
   e-mails `@exemplo.com`, riscos de severidades diversas, cartões de exemplo
   do Trello e uma cadeia de auditoria real, gerada pelos próprios módulos.
   Gerar de novo recria o mesmo conjunto.
-- **Pasta própria:** tudo fica em `data/demo/` (banco, backups, logs,
-  responsáveis), sem tocar em `data/agenteht.db`, `output/`, `transcricoes/`
-  ou `config/`.
+- **Cópia por sessão:** `data/demo/demo.db` é só o modelo. Cada visitante usa
+  uma cópia temporária, apagada depois de uma hora sem uso; nada persiste nem
+  aparece para outra pessoa. `data/agenteht.db`, `output/`, `transcricoes/` e
+  `config/` nunca são tocados.
+- **Sem segredos:** o `.env` nunca é lido e as variáveis de chave saem do
+  processo.
 - **Nada sai da máquina:**
-  - qualquer requisição HTTP do processo (Trello, n8n, Gemini) é bloqueada;
-  - aprovar, mudar status, rejeitar e excluir mostram o resultado simulado
-    de e-mail e cartões;
-  - a página **Nova reunião** fica desabilitada, com a explicação.
-- **Aviso na tela:** uma faixa fixa "MODO DEMONSTRAÇÃO — dados fictícios"
-  fica no topo de todas as páginas.
-- **Ativação:** `AGENTEHT_DEMO=1` no ambiente ou `interface --demo`.
+  - requisições via `requests` e `httpx` (Trello, n8n, Gemini) são bloqueadas;
+  - upload, análise, e-mail, gravação em `output/`, exclusão e retenção ficam
+    "indisponíveis na demonstração", no nível do código;
+  - aprovar, mudar status e rejeitar mostram o resultado simulado;
+  - a página **Nova reunião** mostra uma reunião de exemplo e a ata pronta.
+- **Aviso na tela:** a faixa "Demonstração com dados fictícios. Nenhum dado
+  real é armazenado ou enviado." fica no topo de todas as páginas.
+- **Ativação:** `AGENTEHT_DEMO=1` no ambiente, `interface --demo` ou
+  `streamlit run streamlit_app.py` (a entrada do Streamlit Community Cloud).
+- **Antes de publicar:** `python scripts/verificar_segredos.py` (e
+  `--historico`) falha se achar segredo ou dado pessoal.
 
 As capturas de tela da interface ficam em [`docs/img/`](docs/img/).
 
@@ -1327,3 +1339,8 @@ As capturas de tela da interface ficam em [`docs/img/`](docs/img/).
 
 > Status atual: **Fase 4 em andamento — importação de transcrições do Teams
 > (`.vtt` e `.docx`) concluída; integração via Graph API pendente.**
+
+## Licença
+
+Distribuído sob a licença MIT. Veja [`LICENSE`](LICENSE). As fontes embarcadas
+(Inter e JetBrains Mono) seguem a SIL OFL 1.1, com as licenças junto dos arquivos.

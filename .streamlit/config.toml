@@ -1,8 +1,8 @@
-# Interface web do AgenteHT (streamlit run src/interface/app.py).
-# Só na máquina local e sem telemetria.
+# Interface web do AgenteHT: sem telemetria, temas e fontes locais.
+# O endereço do servidor NÃO fica aqui (a nuvem precisa controlá-lo): no uso
+# local, `python src/main.py interface` passa --server.address 127.0.0.1.
 
 [server]
-address = "127.0.0.1"
 headless = false
 runOnSave = false
 # Serve src/interface/static/ (as fontes ficam no próprio app: nenhuma
