@@ -1122,9 +1122,12 @@ python src/main.py interface --porta 8600  # outra porta
 O comando passa `--server.address 127.0.0.1` ao Streamlit, então a interface
 só escuta na própria máquina, com a telemetria desligada
 (`browser.gatherUsageStats = false`). O `.streamlit/config.toml` não fixa o
-endereço, porque a nuvem precisa controlá-lo. Por isso, **não** rode
-`streamlit run src/interface/app.py` direto: sem essa opção, o Streamlit
-escuta em todas as interfaces de rede, com os seus dados e sem login.
+endereço, porque a nuvem precisa controlá-lo. A interface se protege sozinha:
+fora do modo demonstração, se o Streamlit estiver escutando em qualquer
+endereço que não seja `127.0.0.1`/`localhost` (por exemplo, com
+`streamlit run src/interface/app.py` direto, que escuta em todas as
+interfaces), ela mostra um erro e para antes de ler qualquer dado. O modo
+demonstração (só dados fictícios) abre em qualquer endereço.
 
 ![Painel da interface no modo demonstração](docs/img/interface_painel.png)
 

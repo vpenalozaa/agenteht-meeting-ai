@@ -53,6 +53,18 @@ def _sem_rede(*args, **kwargs):
 
 
 @pytest.fixture(autouse=True)
+def _streamlit_so_local():
+    # Como `python src/main.py interface`: a interface com dados reais exige
+    # 127.0.0.1 (trava de rede em interface/comum.py). Os testes da trava trocam o valor.
+    from streamlit import config
+
+    anterior = config.get_option("server.address")
+    config.set_option("server.address", "127.0.0.1")
+    yield
+    config.set_option("server.address", anterior)
+
+
+@pytest.fixture(autouse=True)
 def _isolamento(tmp_path, monkeypatch):
     # O modo demonstração mexe em atributos de módulo: sempre desfeito no fim.
     yield from _isolar(tmp_path, monkeypatch)

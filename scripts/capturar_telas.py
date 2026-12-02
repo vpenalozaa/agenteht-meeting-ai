@@ -34,11 +34,11 @@ sys.path.insert(0, str(RAIZ / "src"))
 # Rótulo no menu → (nome do arquivo, texto que indica a página pronta).
 PAGINAS = {
     "📊 Painel": ("painel", "Atividade recente"),
-    "🎙️ Nova reunião": ("nova_reuniao", "Desabilitada no modo demonstração"),
+    "🎙️ Nova reunião": ("nova_reuniao", "Reunião de exemplo"),
     "📋 Atas": ("atas", "Abrir a ata"),
     "✅ Tarefas": ("tarefas", "Follow-up das tarefas vencidas"),
     "🧾 Auditoria": ("auditoria", "Integridade"),
-    "⚙️ Configuração e governança": ("configuracao", "Documento de governança"),
+    "⚙️ Configuração e governança": ("configuracao", "Como o produto trata os dados"),
 }
 LARGURA = 1440
 
@@ -116,7 +116,8 @@ def capturar(claro: bool = False, saida: Path = RAIZ / "docs" / "img") -> list[P
                                             color_scheme="light" if claro else "dark",
                                             device_scale_factor=1)
                 pagina.goto(url, wait_until="networkidle")
-                pagina.get_by_text("MODO DEMONSTRAÇÃO").first.wait_for(timeout=60_000)
+                # A faixa atual da demonstração (demo.FAIXA), no topo de todas as páginas.
+                pagina.get_by_text(demo.FAIXA.split(".")[0], exact=False).first.wait_for(timeout=60_000)
                 for rotulo, (nome, pronto) in PAGINAS.items():
                     pagina.set_viewport_size({"width": LARGURA, "height": 900})
                     pagina.get_by_test_id("stSidebar").get_by_text(rotulo, exact=True).click()
@@ -124,6 +125,10 @@ def capturar(claro: bool = False, saida: Path = RAIZ / "docs" / "img") -> list[P
                     if nome == "auditoria":  # mostra o selo de integridade
                         pagina.get_by_role("button", name="Verificar integridade").click()
                         pagina.get_by_text("Guarde este último hash").first.wait_for(timeout=60_000)
+                    if nome == "nova_reuniao":  # mostra a ata de exemplo (a demo não tem upload)
+                        pagina.get_by_role("button", name="Ver resultado de exemplo").click()
+                        pagina.get_by_text("Ata de exemplo pronta").first.wait_for(timeout=60_000)
+                        _esperar_pagina(pagina, "Ata de exemplo pronta")
                     pagina.set_viewport_size({"width": LARGURA, "height": min(_altura_total(pagina) + 40, 6000)})
                     pagina.wait_for_timeout(1500)
                     sufixo = "_claro" if claro else ""
