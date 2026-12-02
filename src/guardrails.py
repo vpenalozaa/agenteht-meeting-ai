@@ -60,6 +60,8 @@ class ContextoAnalise:
     consultas_historico: dict[str, str] = field(default_factory=dict)
     data_reuniao: date | None = None
     anonimizador: object | None = field(default=None, repr=False)
+    # Preenchido pelo guardrail de saída: responsáveis que viraram null.
+    responsaveis_removidos: list[str] = field(default_factory=list)
     transcricao_anonimizada: str | None = field(default=None, repr=False)
 
     @property
@@ -251,6 +253,7 @@ def validar_saida(
                 flush=True,
             )
     removidos = corrigir_responsaveis(ata, ctx.context.transcricao)
+    ctx.context.responsaveis_removidos = list(removidos)
     if removidos:
         print(mensagem_responsaveis_ausentes(removidos), file=sys.stderr, flush=True)
     prazos_removidos = corrigir_prazos(ata, ctx.context.data_reuniao)

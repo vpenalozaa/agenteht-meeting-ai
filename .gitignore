@@ -88,3 +88,4 @@ nomes_reais.txt
 
 # Segredos do Streamlit (a interface não usa, mas nunca versionar)
 .streamlit/secrets.toml
+**/.streamlit/secrets.toml

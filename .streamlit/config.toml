@@ -11,6 +11,11 @@
 [server]
 # Nunca pergunta o e-mail no terminal (na nuvem não há quem responda).
 showEmailPrompt = false
+# Upload máximo, em MB, aplicado pelo SERVIDOR (o limite por widget é só no
+# navegador). Baixo por causa da demo de teste na nuvem (memória limitada);
+# a demo travada não tem upload. No uso local, `python src/main.py interface`
+# passa --server.maxUploadSize maior na linha de comando (gravações longas).
+maxUploadSize = 25
 # Serve src/interface/static/ (as fontes ficam no próprio app: nenhuma
 # requisição externa do navegador).
 enableStaticServing = true

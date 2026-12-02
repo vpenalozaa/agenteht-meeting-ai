@@ -92,8 +92,11 @@ class AgenteError(RuntimeError):
 
 
 def carregar_api_key() -> str:
-    """Lê a GEMINI_API_KEY do .env na raiz do projeto."""
+    """A chave definida em memória (demo de teste, via st.secrets) ou a
+    GEMINI_API_KEY do .env na raiz do projeto."""
     ambiente.exigir_fora_da_demo("Análise com o Gemini")
+    if chave := ambiente.chave_api():
+        return chave
     ambiente.carregar_env()
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -352,6 +355,7 @@ def analisar_reuniao(
     arquivo_origem: str = "<sem arquivo>",
     data_reuniao: date | None = None,
     anonimizar: bool = False,
+    relatorio: dict | None = None,
 ) -> Ata:
     """Analisa a transcrição de uma reunião, salva no histórico e devolve a ata.
 
@@ -363,7 +367,9 @@ def analisar_reuniao(
     referência para os prazos e preenche a data da ata quando a transcrição
     não a menciona. Com `anonimizar`, o modelo recebe a transcrição com os
     dados pessoais trocados por marcadores (veja anonimizacao.py), e a ata
-    devolvida já vem com os valores reais restaurados.
+    devolvida já vem com os valores reais restaurados. Com `relatorio`, recebe
+    o que os guardrails corrigiram ("responsaveis_removidos": nomes que não
+    aparecem na transcrição e viraram null), para quem chama mostrar na tela.
     """
     ambiente.exigir_fora_da_demo("Análise com o Gemini")
     api_key = carregar_api_key()
@@ -373,6 +379,8 @@ def analisar_reuniao(
     resultado = tentar_modelos(lambda modelo: _executar(api_key, modelo, contexto))
 
     ata = resultado.final_output_as(Ata, raise_if_incorrect_type=True)
+    if relatorio is not None:
+        relatorio["responsaveis_removidos"] = list(contexto.responsaveis_removidos)
     if data_reuniao is not None and not ata.data_reuniao:
         ata.data_reuniao = formatar_br(data_reuniao)
 
