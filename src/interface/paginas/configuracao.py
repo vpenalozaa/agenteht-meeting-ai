@@ -32,7 +32,7 @@ def _estado_sim_nao(valor: str) -> str:
 def _render_demo() -> None:
     """Na demonstração: só o estado "demo" e descrições gerais (sem variáveis,
     caminhos ou valores de configuração)."""
-    comum.titulo("Configuração e governança", "Estado da demonstração e os controles de privacidade do produto.")
+    comum.titulo("Governança e privacidade", "Estado da demonstração e como o produto protege os dados.")
     itens = comum.ler("configuracao_segura")
     comum.secao("Estado", "Esta é uma demonstração pública com dados fictícios.", "🧪")
     for grupo in dict.fromkeys(i.grupo for i in itens):
@@ -67,7 +67,7 @@ def render() -> None:
         _render_demo()
         return
     comum.titulo(
-        "Configuração e governança",
+        "Governança e privacidade",
         "Estado da configuração (sem valores de chaves, tokens ou senhas) e os controles de privacidade.",
     )
     itens = comum.ler("configuracao_segura")

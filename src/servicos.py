@@ -566,6 +566,7 @@ class ResultadoAnalise:
     avisos: list[str] = field(default_factory=list)
     destinatarios: list[str] = field(default_factory=list)
     aprovacao: ResultadoAprovacao | None = None
+    transcricao: str = ""  # para a interface mostrar (só na memória da sessão)
 
 
 def mensagem_de_erro_da_analise(erro: Exception) -> str:
@@ -655,7 +656,7 @@ def analisar_arquivo(
         raise ServicoError(mensagem_de_erro_da_analise(erro)) from None
     situacao = database.situacao_da_transcricao(transcricao)
     ata_id, status = situacao if situacao else (None, None)
-    resultado = ResultadoAnalise(ata, ata_id, status, avisos, emails)
+    resultado = ResultadoAnalise(ata, ata_id, status, avisos, emails, transcricao=transcricao)
     if ata_id is None:
         return resultado
     if emails:
@@ -671,6 +672,6 @@ def analisar_arquivo(
         else:
             resultado.avisos.append(
                 f"A ata #{ata_id} não era rascunho ({status}): não foi aprovada de novo nem "
-                "enviada. Para mandar o e-mail outra vez, use 'Reenviar e-mail' na página Atas."
+                "enviada. Para mandar o e-mail outra vez, use 'Reenviar e-mail' em Minhas atas."
             )
     return resultado

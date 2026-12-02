@@ -31,16 +31,18 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
-# Rótulo no menu → (nome do arquivo, texto que indica a página pronta).
-PAGINAS = {
-    "📊 Painel": ("painel", "Atividade recente"),
-    "🎙️ Nova reunião": ("nova_reuniao", "Reunião de exemplo"),
-    "📋 Atas": ("atas", "Abrir a ata"),
-    "✅ Tarefas": ("tarefas", "Follow-up das tarefas vencidas"),
-    "🧾 Auditoria": ("auditoria", "Integridade"),
-    "⚙️ Configuração e governança": ("configuracao", "Como o produto trata os dados"),
-}
+# (rótulo no menu, nome do arquivo, texto que indica a página pronta, em "Configurações"?)
+PAGINAS = [
+    ("🎙️ Nova ata", "nova_ata", "Reunião de exemplo", False),
+    ("🎙️ Nova ata", "nova_ata_resultado", "Reunião de exemplo", False),  # passo 3, com o exemplo
+    ("📚 Minhas atas", "minhas_atas", "Abrir a ata", False),
+    ("✅ Tarefas", "tarefas", "Quadro", False),
+    ("🧾 Auditoria", "auditoria", "Integridade", True),
+    ("🛡️ Governança e privacidade", "governanca", "Como o produto trata os dados", True),
+    ("📬 Follow-up (simulação)", "followup", "Simular follow-up", True),
+]
 LARGURA = 1440
+LARGURA_CELULAR = 390
 
 
 def _esperar_pagina(pagina, texto: str) -> None:
@@ -118,15 +120,21 @@ def capturar(claro: bool = False, saida: Path = RAIZ / "docs" / "img") -> list[P
                 pagina.goto(url, wait_until="networkidle")
                 # A faixa atual da demonstração (demo.FAIXA), no topo de todas as páginas.
                 pagina.get_by_text(demo.FAIXA.split(".")[0], exact=False).first.wait_for(timeout=60_000)
-                for rotulo, (nome, pronto) in PAGINAS.items():
+                for rotulo, nome, pronto, avancada in PAGINAS:
                     pagina.set_viewport_size({"width": LARGURA, "height": 900})
-                    pagina.get_by_test_id("stSidebar").get_by_text(rotulo, exact=True).click()
+                    lateral = pagina.get_by_test_id("stSidebar")
+                    if avancada and not lateral.get_by_text(rotulo, exact=True).is_visible():
+                        lateral.get_by_text("⚙️ Configurações").click()  # abre o bloco recolhido
+                    if nome == "nova_ata":  # volta ao passo 1
+                        lateral.get_by_text("📚 Minhas atas", exact=True).click()
+                        pagina.wait_for_timeout(800)
+                    lateral.get_by_text(rotulo, exact=True).click()
                     _esperar_pagina(pagina, pronto)
                     if nome == "auditoria":  # mostra o selo de integridade
                         pagina.get_by_role("button", name="Verificar integridade").click()
                         pagina.get_by_text("Guarde este último hash").first.wait_for(timeout=60_000)
-                    if nome == "nova_reuniao":  # mostra a ata de exemplo (a demo não tem upload)
-                        pagina.get_by_role("button", name="Ver resultado de exemplo").click()
+                    if nome == "nova_ata_resultado":  # mostra a ata de exemplo (a demo não tem upload)
+                        pagina.get_by_role("button", name="Usar reunião de exemplo").click()
                         pagina.get_by_text("Ata de exemplo pronta").first.wait_for(timeout=60_000)
                         _esperar_pagina(pagina, "Ata de exemplo pronta")
                     pagina.set_viewport_size({"width": LARGURA, "height": min(_altura_total(pagina) + 40, 6000)})
@@ -135,6 +143,16 @@ def capturar(claro: bool = False, saida: Path = RAIZ / "docs" / "img") -> list[P
                     arquivo = saida / f"interface_{nome}{sufixo}.png"
                     pagina.screenshot(path=str(arquivo), full_page=True)
                     arquivos.append(arquivo)
+                # Celular: a ata de exemplo pronta numa tela estreita (menu recolhido).
+                celular = navegador.new_page(viewport={"width": LARGURA_CELULAR, "height": 844},
+                                             color_scheme="light" if claro else "dark", device_scale_factor=1)
+                celular.goto(url, wait_until="networkidle")
+                celular.get_by_text(demo.FAIXA.split(".")[0], exact=False).first.wait_for(timeout=60_000)
+                celular.get_by_role("button", name="Usar reunião de exemplo").click()
+                _esperar_pagina(celular, "Ata de exemplo pronta")
+                arquivo = saida / f"interface_celular{'_claro' if claro else ''}.png"
+                celular.screenshot(path=str(arquivo), full_page=True)
+                arquivos.append(arquivo)
                 navegador.close()
         finally:
             servidor.terminate()

@@ -30,6 +30,8 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from tests.navegacao import ir, paginas as paginas_do_menu
+
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
@@ -237,11 +239,11 @@ def test_inicio_frio_da_demo_abre_as_6_paginas(repositorio_somente_leitura, tmp_
 
     at = AppTest.from_file(ENTRADA, default_timeout=TEMPO).run()
     assert not at.exception, [e.value for e in at.exception]
-    paginas = at.sidebar.radio[0].options
+    paginas = paginas_do_menu(at)
     assert len(paginas) == 6
     faixa = demo.FAIXA.split(".")[0]
     for pagina in paginas:
-        at.sidebar.radio[0].set_value(pagina).run()
+        ir(at, pagina)
         assert not at.exception, (pagina, [e.value for e in at.exception])
         assert at.title, pagina
         assert faixa in "\n".join(str(m.value) for m in at.markdown), f"sem o banner em {pagina}"

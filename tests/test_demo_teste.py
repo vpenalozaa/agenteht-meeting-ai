@@ -30,6 +30,7 @@ import database  # noqa: E402
 import main  # noqa: E402
 import teste_publico as tp  # noqa: E402
 import transcricao  # noqa: E402
+from tests.navegacao import ir, paginas as paginas_do_menu  # noqa: E402
 from tests.test_inicio_frio import repositorio_somente_leitura  # noqa: E402,F401
 
 ENTRADA_TESTE = str(RAIZ / "demo_teste" / "streamlit_app.py")
@@ -250,7 +251,8 @@ def test_fluxo_completo_texto_pela_tela(modelo, capsys):
     assert "Guardrail de saída atuou" in textos and AUSENTE in textos
     assert tp.TEXTO_NAO_IDENTIFICADO in at.dataframe[0].value.to_csv()
     assert REUNIAO.strip().splitlines()[0] in textos  # transcrição na tela
-    assert any(b.label == "⬇️ Baixar ata (HTML)" for b in at.get("download_button"))
+    [baixar] = [b for b in at.get("download_button") if b.proto.label == "⬇️ Baixar ata"]
+    assert baixar.proto.type == "primary"  # nas demos não há aprovação
     assert "Simulação:" in textos
     # Nada do conteúdo da reunião foi para a saída do processo (logs da nuvem).
     saida = capsys.readouterr()
@@ -484,8 +486,8 @@ def test_demo_travada_continua_sem_upload_sem_rede_e_sem_env(tmp_path, monkeypat
     demo.gerar(banco)
     monkeypatch.setenv(demo.VAR_DEMO_DB, str(banco))
     at = AppTest.from_file(ENTRADA_TRAVADA, default_timeout=TEMPO).run()
-    for pagina in at.sidebar.radio[0].options:
-        at.sidebar.radio[0].set_value(pagina).run()
+    for pagina in paginas_do_menu(at):
+        ir(at, pagina)
         assert not at.exception, pagina
         assert not at.file_uploader, f"upload na demo travada ({pagina})"
     assert ambiente.demo_travado() and not ambiente.teste_travado()
@@ -518,3 +520,18 @@ def test_fontes_da_demo_teste_sao_as_da_interface():
     assert arquivos and arquivos == sorted(p.relative_to(teste) for p in teste.rglob("*") if p.is_file())
     for arquivo in arquivos:
         assert (local / arquivo).read_bytes() == (teste / arquivo).read_bytes()
+
+
+def test_exemplo_pronto_na_demo_de_teste_sem_api_e_sem_limite(modelo):
+    at = _entrar(_app(), CODIGO)
+    next(b for b in at.button if b.label == "🧪 Usar reunião de exemplo").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert modelo == [] and tp.TETO.usadas() == 0
+    assert all(s.reunioes == 0 for s in tp.sessoes().values())
+    textos = _textos(at)
+    assert "Ata de exemplo pronta" in textos and "Cliente Fictício Beta" in textos
+    assert tp.BANNER in textos
+    [baixar] = [b for b in at.get("download_button") if b.proto.label == "⬇️ Baixar ata"]
+    assert baixar.proto.type == "primary"
+    html = next(str(m.value) for m in at.markdown if "ah-passos" in str(m.value))
+    assert "passo 3 de 3" in html

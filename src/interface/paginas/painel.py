@@ -45,37 +45,27 @@ def _grafico_barras(dados: pd.DataFrame, cores: list[str], horizontal: bool = Fa
     return grafico
 
 
-def render() -> None:
-    comum.titulo("Painel", "Visão geral das atas, das tarefas e das últimas atividades.")
-    resumo = comum.ler("resumo_painel")
-    paleta = tema.paleta_atual()
-
-    if resumo.total_atas == 0:
-        comum.vazio("Nenhuma ata ainda", "Analise a primeira reunião na página Nova reunião.", "🎙️")
-
-    comum.secao("Atas por revisão", "Só as aprovadas têm efeito (e-mail, Trello, cobrança).", "📋")
-    colunas = st.columns(3)
-    subtextos = {"rascunho": "aguardando revisão", "aprovada": "com efeito", "rejeitada": "sem efeito"}
-    for coluna, (status, rotulo) in zip(colunas, comum.ROTULO_REVISAO.items()):
-        coluna.metric(rotulo, resumo.atas_por_revisao.get(status, 0), delta=subtextos[status],
-                      delta_color="off", delta_arrow="off", border=True)
-
-    comum.secao("Tarefas", f"{resumo.total_tarefas} no total.", "✅")
+def resumo_compacto(resumo) -> None:
+    """O topo de "Minhas atas": 4 números que dizem o que pede atenção."""
     status = resumo.tarefas_por_status
     abertas = status.get("pendente", 0) + status.get("em_andamento", 0)
     colunas = st.columns(4)
-    colunas[0].metric("⏳ Pendentes", status.get("pendente", 0), delta="a fazer", delta_color="off",
-                      delta_arrow="off", border=True)
-    colunas[1].metric("🔄 Em andamento", status.get("em_andamento", 0), delta="em execução",
+    colunas[0].metric("📝 Para revisar", resumo.atas_por_revisao.get("rascunho", 0), delta="rascunhos",
+                      delta_color="off", delta_arrow="off", border=True,
+                      help="Atas em rascunho: só têm efeito (e-mail, Trello) depois de aprovadas.")
+    colunas[1].metric("✅ Aprovadas", resumo.atas_por_revisao.get("aprovada", 0), delta="com efeito",
                       delta_color="off", delta_arrow="off", border=True)
-    colunas[2].metric("✅ Concluídas", status.get("concluida", 0), delta="entregues", delta_color="off",
-                      delta_arrow="off", border=True)
-    colunas[3].metric(
-        "⚠️ Vencidas", resumo.vencidas, delta=f"de {abertas} em aberto", delta_color="off",
-        delta_arrow="off", border=True,
-        help="Pendentes ou em andamento, de atas aprovadas, com prazo anterior a hoje.",
-    )
+    colunas[2].metric("📌 Tarefas em aberto", abertas, delta=f"de {resumo.total_tarefas} no total",
+                      delta_color="off", delta_arrow="off", border=True)
+    colunas[3].metric("⚠️ Vencidas", resumo.vencidas, delta="prazo passou", delta_color="off",
+                      delta_arrow="off", border=True,
+                      help="Pendentes ou em andamento, de atas aprovadas, com prazo anterior a hoje.")
 
+
+def graficos_e_atividade(resumo) -> None:
+    """Gráficos das tarefas e a atividade recente (bloco recolhido em "Minhas atas")."""
+    paleta = tema.paleta_atual()
+    status = resumo.tarefas_por_status
     esquerda, direita = st.columns(2)
     with esquerda:
         comum.secao("Tarefas por status", icone="📊")

@@ -62,7 +62,7 @@ def test_dados_reais_em_endereco_local_funcionam(banco_real, endereco):
     assert not at.exception, [e.value for e in at.exception]
     assert BLOQUEIO not in _erros(at)
     assert at.sidebar.radio, "a navegação deveria aparecer"
-    assert any("Painel" in str(t.value) for t in at.title)
+    assert any("Nova ata" in str(t.value) for t in at.title)  # a tela inicial
 
 
 # ── (b) dados reais em qualquer outro endereço: bloqueado ────────────────

@@ -20,6 +20,8 @@ import requests
 from streamlit.testing.v1 import AppTest
 from streamlit.testing.v1.local_script_runner import LocalScriptRunner
 
+from tests.navegacao import ir, paginas as paginas_do_menu
+
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "src"))
 
@@ -128,12 +130,16 @@ def test_variavel_da_demo_nao_e_lida_do_env(env_falso, monkeypatch):
 
 
 def test_demo_nao_tem_upload_nem_destinatarios(modelo_demo):
-    at = AppTest.from_file(ENTRADA, default_timeout=TEMPO).run()
-    at.sidebar.radio[0].set_value("🎙️ Nova reunião").run()
+    at = AppTest.from_file(ENTRADA, default_timeout=TEMPO).run()  # tela inicial: Nova ata
     assert not at.exception
+    assert [t.value for t in at.title][0] == "Nova ata"
     assert not at.get("file_uploader")
     assert not any(t.label == "Enviar a ata para" for t in at.text_area)
-    assert any(b.label == "Ver resultado de exemplo" for b in at.button)
+    assert not any(b.label == "Gerar ata" for b in at.button)
+    assert any(b.label == "🧪 Usar reunião de exemplo" for b in at.button)
+    for pagina in paginas_do_menu(at):  # e nenhuma outra tela tem upload
+        ir(at, pagina)
+        assert not at.exception and not at.get("file_uploader"), pagina
 
 
 @pytest.mark.parametrize("chamada", [
@@ -263,17 +269,17 @@ def test_duas_sessoes_da_interface_nao_se_misturam(modelo_demo, monkeypatch):
     antes = _hash(modelo_demo)
     primeira = AppTest.from_file(ENTRADA, default_timeout=TEMPO).run()
     rascunho = servicos.listar_atas("rascunho")[0].id  # do modelo (cópia do processo)
-    primeira.sidebar.radio[0].set_value("📋 Atas").run()
+    ir(primeira, "📚 Minhas atas")
     next(s for s in primeira.selectbox if s.label == "Abrir a ata").set_value(rascunho).run()
-    next(b for b in primeira.button if b.label == "✅ Aprovar").click().run()
+    next(b for b in primeira.button if b.label == "✅ Aprovar ata").click().run()
     assert not primeira.exception
     assert f"Ata #{rascunho} aprovada" in "\n".join(str(e.value) for e in primeira.success)
 
     visitante["id"] = "visitante-2"
     segunda = AppTest.from_file(ENTRADA, default_timeout=TEMPO).run()
-    segunda.sidebar.radio[0].set_value("📋 Atas").run()
+    ir(segunda, "📚 Minhas atas")
     next(s for s in segunda.selectbox if s.label == "Abrir a ata").set_value(rascunho).run()
-    assert any(b.label == "✅ Aprovar" for b in segunda.button)  # ainda rascunho para o 2º visitante
+    assert any(b.label == "✅ Aprovar ata" for b in segunda.button)  # ainda rascunho para o 2º visitante
     assert len(demo.sessoes()) == 2
     assert _hash(modelo_demo) == antes
 
@@ -284,9 +290,10 @@ def test_duas_sessoes_da_interface_nao_se_misturam(modelo_demo, monkeypatch):
 def test_entrada_trava_a_demo_sem_variavel_e_mostra_o_banner(modelo_demo, monkeypatch):
     monkeypatch.delenv("AGENTEHT_DEMO", raising=False)
     at = AppTest.from_file(ENTRADA, default_timeout=TEMPO).run()
-    paginas = at.sidebar.radio[0].options
+    paginas = paginas_do_menu(at)
+    assert len(paginas) == 6
     for pagina in paginas:
-        at.sidebar.radio[0].set_value(pagina).run()
+        ir(at, pagina)
         assert not at.exception, [e.value for e in at.exception]
         textos = "\n".join(str(m.value) for m in at.markdown)
         assert demo.FAIXA in textos, pagina
@@ -308,13 +315,15 @@ def _textos_e_rotulos(at) -> str:
 
 def test_demo_nao_mostra_caminhos_nem_variaveis(modelo_demo, monkeypatch):
     at = AppTest.from_file(ENTRADA, default_timeout=TEMPO).run()
+    ir(at, "📚 Minhas atas")  # cria a cópia do banco da sessão (o caminho dela também é proibido)
+    assert demo.sessoes()
     nomes_env = [linha.split("=")[0] for linha in (RAIZ / ".env.example").read_text(encoding="utf-8").splitlines()
                  if "=" in linha and not linha.startswith("#")]
     proibidos = [*nomes_env, ".env", str(RAIZ), RAIZ.as_posix(), "data/agenteht.db",
                  str(Path(demo.sessoes() and next(iter(demo.sessoes().values())) or "x").parent)]
-    for pagina in at.sidebar.radio[0].options:
-        at.sidebar.radio[0].set_value(pagina).run()
-        if pagina.endswith("Atas"):
+    for pagina in paginas_do_menu(at):
+        ir(at, pagina)
+        if pagina.endswith("Minhas atas"):
             # Abre um rascunho (tem as caixas de aprovação e envio).
             rascunho = servicos.listar_atas("rascunho")[0].id
             next(s for s in at.selectbox if s.label == "Abrir a ata").set_value(rascunho).run()
@@ -340,12 +349,13 @@ def test_demo_funciona_sem_env_e_sem_chaves(tmp_path):
         ambiente.ARQUIVO_ENV = ambiente.Path({str(tmp_path / "nao_existe.env")!r})
         from streamlit.testing.v1 import AppTest
         at = AppTest.from_file({ENTRADA!r}, default_timeout=180).run()
-        for pagina in at.sidebar.radio[0].options:
-            at.sidebar.radio[0].set_value(pagina).run()
+        paginas = [op for menu in at.sidebar.radio for op in menu.options]
+        for pagina in paginas:
+            next(m for m in at.sidebar.radio if pagina in m.options).set_value(pagina).run()
             assert not at.exception, (pagina, [e.value for e in at.exception])
         import os
         assert not any(v in os.environ for v in ambiente.VARIAVEIS_SENSIVEIS)
-        print("DEMO_OK", len(at.sidebar.radio[0].options))
+        print("DEMO_OK", len(paginas))
     """)
     ambiente_limpo = {k: v for k, v in os.environ.items()
                       if k not in ambiente.VARIAVEIS_SENSIVEIS and not k.startswith("AGENTEHT_")}

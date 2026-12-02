@@ -27,18 +27,19 @@ from interface.paginas import (  # noqa: E402
     atas,
     auditoria_pagina,
     configuracao,
-    nova_reuniao,
-    painel,
+    followup,
+    nova_ata,
     tarefas,
 )
 
+# Menu enxuto: 3 páginas principais; as avançadas ficam em "⚙️ Configurações".
 PAGINAS = {
-    "📊 Painel": painel.render,
-    "🎙️ Nova reunião": nova_reuniao.render,
-    "📋 Atas": atas.render,
-    "✅ Tarefas": tarefas.render,
-    "🧾 Auditoria": auditoria_pagina.render,
-    "⚙️ Configuração e governança": configuracao.render,
+    comum.PAGINA_NOVA_ATA: nova_ata.render,
+    comum.PAGINA_ATAS: atas.render,
+    comum.PAGINA_TAREFAS: tarefas.render,
+    comum.PAGINA_AUDITORIA: auditoria_pagina.render,
+    comum.PAGINA_GOVERNANCA: configuracao.render,
+    comum.PAGINA_FOLLOWUP: followup.render,
 }
 
 st.set_page_config(
@@ -50,7 +51,7 @@ comum.exigir_rede_local()  # antes de qualquer leitura de dados
 comum.preparar()
 
 with st.sidebar:
-    escolha = st.radio("Navegação", list(PAGINAS), key="pagina", label_visibility="collapsed")
+    escolha = comum.menu_lateral()
     st.divider()
     if servicos.modo_demo():
         st.caption(

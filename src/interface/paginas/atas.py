@@ -1,5 +1,6 @@
-"""Atas: lista em cartões, a ata em seções, os destinatários e as ações de
-revisão, reenvio do e-mail e exclusão."""
+"""Minhas atas: o resumo do que pede atenção, a lista em cartões, a ata em
+abas, os destinatários e as ações (aprovar é a principal; reenviar,
+rejeitar e excluir ficam em "Mais ações")."""
 
 from datetime import datetime
 
@@ -10,6 +11,7 @@ import revisao
 import servicos
 from database import RevisaoError, TarefaError
 from interface import comum, tema
+from interface.paginas import painel
 
 CHAVE_MENSAGENS = "mensagens_atas"
 FILTROS = ["todas", "rascunho", "aprovada", "rejeitada"]
@@ -63,30 +65,42 @@ def _erro_de_confirmacao(total: int) -> None:
         st.error(f"Marque a confirmação: {total} pessoa(s) vão receber a ata.", icon="✉️")
 
 
-def _aprovar(ata_id: int, total: int) -> None:
-    st.caption("Grava a aprovação e dispara as ações automáticas: e-mail (n8n) e, se pedido, cartões no Trello.")
-    with st.form(f"aprovar_{ata_id}", border=False):
-        por = st.text_input("Aprovado por", value=revisao.revisor_padrao(), disabled=servicos.modo_demo())
-        trello = st.checkbox("Criar os cartões no Trello",
-                             help=None if servicos.modo_demo() else
-                             "Também ligado por TRELLO_ENVIO_AUTOMATICO=1 no .env.")
-        producao, confirmar_total, ok = _opcao_producao(total, f"aprovar_{ata_id}")
-        if not st.form_submit_button("✅ Aprovar", type="primary"):
-            return
+def formulario_aprovacao(ata_id: int, total: int, chave: str, chave_mensagens: str) -> bool:
+    """Botão principal "Aprovar ata" e, recolhidas, as opções da aprovação.
+    Devolve True se aprovou (as mensagens ficam em `chave_mensagens`)."""
+    with st.form(f"aprovar_{chave}_{ata_id}", border=False):
+        enviar = st.form_submit_button("✅ Aprovar ata", type="primary", key=f"principal_aprovar_{chave}_{ata_id}")
+        st.caption("Aprovar envia a ata por e-mail (n8n) e, se você pedir, cria os cartões no Trello.")
+        with st.expander("Opções da aprovação"):
+            por = st.text_input("Aprovado por", value=revisao.revisor_padrao(), disabled=servicos.modo_demo())
+            trello = st.checkbox("Criar os cartões no Trello",
+                                 help=None if servicos.modo_demo() else
+                                 "Também ligado por TRELLO_ENVIO_AUTOMATICO=1 no .env.")
+            producao, confirmar_total, ok = _opcao_producao(total, f"aprovar_{chave}_{ata_id}")
+    if not enviar:
+        return False
     if not ok:
         _erro_de_confirmacao(total)
-        return
+        return False
     resultado = _executar(servicos.aprovar_ata, ata_id, por, trello, producao, confirmar_total,
                           carregando="Aprovando e executando as ações…")
     if resultado is None:
-        return
+        return False
     mensagens = [("success", f"Ata #{ata_id} aprovada por {resultado.registro.revisada_por}.")]
     for efeito in (resultado.html, resultado.email, resultado.trello, *resultado.vencimentos):
         if (mensagem := _efeito(efeito)) is not None:
             mensagens.append(mensagem)
-    comum.guardar_mensagens(CHAVE_MENSAGENS, mensagens)
+    comum.guardar_mensagens(chave_mensagens, mensagens)
     comum.apos_alteracao()
-    st.rerun()
+    return True
+
+
+def botao_baixar(html: str, nome: str, principal: bool) -> None:
+    """"Baixar ata" (HTML com a marca): principal ou secundário, conforme a tela."""
+    st.download_button("⬇️ Baixar ata", html.encode("utf-8"), file_name=f"ata_{nome}.html", mime="text/html",
+                       type="primary" if principal else "secondary",
+                       key=f"{'principal_' if principal else ''}baixar_{nome}",
+                       help="A ata em HTML, com a marca, para guardar ou encaminhar.")
 
 
 def _reenviar(ata_id: int, total: int) -> None:
@@ -207,16 +221,25 @@ def _excluir(ata_id: int) -> None:
 
 
 def render() -> None:
-    comum.titulo("Atas", "Revise as atas geradas pela IA: só as aprovadas têm efeito.")
+    comum.titulo("Minhas atas", "Tudo o que já foi gerado. Atas em rascunho esperam a sua aprovação.")
     comum.mostrar_mensagens(CHAVE_MENSAGENS)
+    resumo = comum.ler("resumo_painel")
+    if resumo.total_atas == 0:
+        comum.vazio("Nenhuma ata ainda", "Envie a primeira reunião: a ata aparece aqui assim que ficar pronta.", "🎙️")
+        st.button("🎙️ Enviar primeira reunião", type="primary", key="principal_primeira",
+                  on_click=comum.ir_para, args=(comum.PAGINA_NOVA_ATA,))
+        return
+    painel.resumo_compacto(resumo)
+    with st.expander("📊 Ver gráficos e atividade recente"):
+        painel.graficos_e_atividade(resumo)
 
     filtro = st.segmented_control(
-        "Status de revisão", FILTROS, default="todas",
+        "Mostrar", FILTROS, default="todas",
         format_func=lambda s: "Todas" if s == "todas" else comum.ROTULO_REVISAO[s],
     ) or "todas"
     atas = comum.ler("listar_atas", None if filtro == "todas" else filtro)
     if not atas:
-        comum.vazio("Nenhuma ata encontrada", "Troque o filtro ou analise uma reunião na página Nova reunião.", "📋")
+        comum.vazio("Nenhuma ata com esse filtro", "Escolha \"Todas\" para ver a lista completa.", "📋")
         return
 
     comum.mostrar(tema.grade([
@@ -249,17 +272,22 @@ def render() -> None:
         st.caption(f"{verbo} por {registro.revisada_por} em {_momento_br(registro.revisada_em)}")
     if registro.motivo_rejeicao:
         st.info(f"Motivo da rejeição: {registro.motivo_rejeicao}", icon="⛔")
-    comum.mostrar_ata(registro.ata)
-    st.download_button(
-        "⬇️ Baixar o HTML da ata", servicos.html_da_ata(registro.id),
-        file_name=f"ata_{registro.id}.html", mime="text/html", type="tertiary",
-    )
+
+    html = servicos.html_da_ata(registro.id)
+    if registro.status_revisao == "rascunho":
+        aprovar, baixar = st.columns([3, 2], vertical_alignment="top")
+        with aprovar:
+            if formulario_aprovacao(registro.id, len(registro.destinatarios), "atas", CHAVE_MENSAGENS):
+                st.rerun()
+        with baixar:
+            botao_baixar(html, str(registro.id), principal=False)
+    else:
+        botao_baixar(html, str(registro.id), principal=True)
+
+    comum.mostrar_ata_em_abas(registro.ata, html=html)
     _destinatarios(registro)
 
-    comum.secao("Ações", "Aprovar é a ação principal; rejeitar e excluir pedem confirmação.", "⚙️")
-    if registro.status_revisao == "rascunho":
-        with st.expander("✅ Aprovar esta ata", expanded=True):
-            _aprovar(registro.id, len(registro.destinatarios))
+    comum.secao("Mais ações", "Reenviar, rejeitar e excluir pedem confirmação.", "⚙️")
     if registro.status_revisao == "aprovada":
         with st.expander("📨 Reenviar e-mail"):
             _reenviar(registro.id, len(registro.destinatarios))
