@@ -520,8 +520,8 @@ Cada ata guarda a sua lista de e-mails (`reunioes.destinatarios`, JSON). Ela
 
 - **CLI:** `python src/main.py reuniao.txt --html --para "ana@exemplo.com; bruno@exemplo.com"`;
   num rascunho, `atas destinatarios ID --para ...` troca a lista;
-- **Interface:** campo **Enviar a ata para** na página Nova reunião (mostra
-  quantos e-mails válidos foram reconhecidos) e edição na página Atas,
+- **Interface:** campo **Enviar a ata para** em Nova ata → Opções (mostra
+  quantos e-mails válidos foram reconhecidos) e edição em Minhas atas,
   enquanto a ata é rascunho.
 
 Regras (`src/destinatarios.py`): vírgula, ponto e vírgula ou quebra de linha
@@ -1129,7 +1129,12 @@ endereço que não seja `127.0.0.1`/`localhost` (por exemplo, com
 interfaces), ela mostra um erro e para antes de ler qualquer dado. O modo
 demonstração (só dados fictícios) abre em qualquer endereço.
 
-![Painel da interface no modo demonstração](docs/img/interface_painel.png)
+Ao abrir, a tela inicial é **Nova ata**, com o fluxo em 3 passos visíveis no
+topo: **1 Enviar a reunião → 2 Processar → 3 Ver a ata**. Um botão principal
+por tela ("Gerar ata", "Aprovar ata", "Baixar ata"), e ao terminar um passo o
+próximo já aparece pronto.
+
+![Nova ata com a ata de exemplo pronta (passo 3)](docs/img/interface_nova_ata_resultado.png)
 
 ### Visual
 
@@ -1160,8 +1165,9 @@ demonstração (só dados fictícios) abre em qualquer endereço.
   - O CSS é um único bloco fixo do código.
 
 **Capturas de tela** ([`docs/img/`](docs/img/), modo demonstração, tema
-escuro e `_claro`): Painel, Nova reunião, Atas, Tarefas, Auditoria e
-Configuração. Para gerar de novo, use a ferramenta de desenvolvimento
+escuro e `_claro`): Nova ata (passo 1 e passo 3 com o exemplo), Minhas
+atas, Tarefas, Auditoria, Governança e privacidade, Follow-up e a tela no
+celular. Para gerar de novo, use a ferramenta de desenvolvimento
 abaixo (o Playwright não entra no `requirements.txt`):
 
 ```powershell
@@ -1176,20 +1182,23 @@ interface em 127.0.0.1 no modo demonstração. As variáveis do `.env.example`
 ficam vazias, para a página de configuração não mostrar a sua configuração
 real.
 
-| Atas | Tarefas | Auditoria |
-| --- | --- | --- |
-| ![Atas](docs/img/interface_atas.png) | ![Tarefas](docs/img/interface_tarefas.png) | ![Auditoria](docs/img/interface_auditoria.png) |
+| Nova ata (passo 1) | Minhas atas | Tarefas | No celular |
+| --- | --- | --- | --- |
+| ![Nova ata](docs/img/interface_nova_ata.png) | ![Minhas atas](docs/img/interface_minhas_atas.png) | ![Tarefas](docs/img/interface_tarefas.png) | ![Celular](docs/img/interface_celular.png) |
 
 ### Páginas
 
+O menu lateral tem só o essencial: **Nova ata**, **Minhas atas** e
+**Tarefas**. As telas avançadas ficam no bloco recolhido **⚙️ Configurações**.
+
 | Página | O que faz |
 | --- | --- |
-| **Painel** | Cartões de KPI (atas por revisão; tarefas pendentes, em andamento, concluídas e vencidas, com subtexto), gráficos Altair na paleta do tema (por status, por responsável, vencidas por dias de atraso) e a atividade recente da auditoria com ícone por tipo de evento |
-| **Nova reunião** | Envio de `.txt`, `.vtt`, `.docx`, áudio ou vídeo, com a data da reunião e a opção de anonimizar. Avisa que gasta cota e que áudio/vídeo não é anonimizável. Campo **Enviar a ata para** (conta os e-mails válidos) e a opção **Aprovar e enviar automaticamente** (desligada; avisa que pula a revisão). Analisa com indicador de progresso, traduz os erros comuns (cota, 503, texto que não é reunião) e mostra o rascunho |
-| **Atas** | Atas em cartões (título, data, arquivo, selo de revisão, tarefas) com filtro por revisão. A ata aparece em seções: resumo em destaque, decisões em cartões com a justificativa, tarefas, riscos com selo de severidade e perguntas. Download do HTML. Destinatários da ata (editáveis enquanto é rascunho) e a prévia de para quem o e-mail vai. Envio aos destinatários reais só com caixa + confirmação; **Reenviar e-mail** em ata aprovada. Botões em três níveis: aprovar (primário), rejeitar (secundário, motivo obrigatório) e excluir (perigo; é preciso marcar a confirmação e digitar o número da ata) |
-| **Tarefas** | Quadro A fazer / Em andamento / Concluído com cartões compactos (descrição, avatar e nome do responsável, prazo em DD/MM/AAAA, selo "Vencida · N dias", link do cartão do Trello, marcação de ata em rascunho) e tabela com filtros (status, responsável, vencidas, ata). Muda o status levando ao Trello o cartão da tarefa. Tem um botão **Simular follow-up** (e-mails mascarados, nada é enviado) |
-| **Auditoria** | Eventos com filtro e ícone por tipo, hashes truncados (o completo aparece em fonte mono num painel expansível) e o botão **Verificar integridade**, que mostra o selo grande "Cadeia íntegra" ou "Adulteração detectada" e o último hash para guardar fora da máquina. A tabela não tem conteúdo de reuniões |
-| **Configuração e governança** | Estado da configuração só como sim/não, contagens e e-mails mascarados, os controles (revisão, anonimização, retenção), a simulação da limpeza e o `docs/GOVERNANCA.md` |
+| **🎙️ Nova ata** (tela inicial) | Passo 1: área grande de arrastar e soltar (`.txt`, `.vtt`, `.docx`, áudio ou vídeo; formatos e limite de tamanho à vista), botão principal **Gerar ata** e **Usar reunião de exemplo** (mostra uma ata pronta na hora, sem chamar a API). Em **Opções** (recolhido): data da reunião, anonimizar, **Enviar a ata para**, **Aprovar e enviar automaticamente** (desligada) e **Analisar o exemplo de verdade** (usa a cota). Passo 2: etapas visíveis (lendo, transcrevendo/analisando, montando a ata). Passo 3: a ata em abas (Resumo, Decisões, Tarefas, Riscos, Perguntas em aberto, Transcrição, Ata em HTML) com o texto pronto para copiar, **Aprovar ata** (principal; opções da aprovação recolhidas) e **Baixar ata** (secundário). Na demonstração, só o exemplo, e **Baixar ata** é o principal |
+| **📚 Minhas atas** | No topo, o resumo compacto (para revisar, aprovadas, tarefas em aberto, vencidas) e, recolhidos, os gráficos e a atividade recente. Atas em cartões com filtro; a ata aberta mostra **Aprovar ata** (principal, no rascunho) e **Baixar ata**, as mesmas abas, os destinatários (editáveis no rascunho) e, em **Mais ações**, reenviar e-mail, rejeitar (motivo obrigatório) e excluir (confirmação dupla). Sem atas: botão **Enviar primeira reunião** |
+| **✅ Tarefas** | Quadro A fazer / Em andamento / Concluído com cartões compactos e tabela com filtros (status, responsável, vencidas, ata). Muda o status levando ao Trello o cartão da tarefa |
+| **⚙️ → 🧾 Auditoria** | Eventos com filtro e ícone por tipo, hashes truncados (o completo num painel expansível) e **Verificar integridade**, com o selo "Cadeia íntegra" ou "Adulteração detectada" e o último hash para guardar fora da máquina. A tabela não tem conteúdo de reuniões |
+| **⚙️ → 🛡️ Governança e privacidade** | Estado da configuração só como sim/não, contagens e e-mails mascarados, os controles (revisão, anonimização, retenção), a simulação da limpeza e o `docs/GOVERNANCA.md` |
+| **⚙️ → 📬 Follow-up (simulação)** | O que seria cobrado e de quem, com e-mails mascarados; nada é enviado (o envio real fica na linha de comando) |
 
 ### Modo demonstração
 
@@ -1217,7 +1226,7 @@ python src/main.py interface --demo   # gera, se faltar, e abre a interface
   - upload, análise, e-mail, gravação em `output/`, exclusão e retenção ficam
     "indisponíveis na demonstração", no nível do código;
   - aprovar, mudar status e rejeitar mostram o resultado simulado;
-  - a página **Nova reunião** mostra uma reunião de exemplo e a ata pronta.
+  - a tela **Nova ata** mostra uma reunião de exemplo e a ata pronta.
 - **Aviso na tela:** a faixa "Demonstração com dados fictícios. Nenhum dado
   real é armazenado ou enviado." fica no topo de todas as páginas.
 - **Ativação:** `AGENTEHT_DEMO=1` no ambiente, `interface --demo` ou

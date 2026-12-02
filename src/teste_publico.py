@@ -541,6 +541,17 @@ def processar(id_sessao: str, nome: str, dados: bytes, config: ConfigTeste,
             atual.ultimo_uso = time.monotonic()
 
 
+def resultado_de_exemplo() -> Resultado:
+    """A ata de exemplo, pronta (dados fictícios): sem API e sem contar nos limites."""
+    import demo
+    from exportar_html import gerar_html
+    from notificacao import assunto_base
+
+    ata = demo.ata_de_exemplo()
+    return Resultado(demo.TRANSCRICAO_EXEMPLO.strip(), ata, gerar_html(ata, "reuniao_exemplo.txt"), [],
+                     assunto_base(ata), "exemplo")
+
+
 class GuardrailEntrada(LimiteAtingido):
     """O guardrail de entrada barrou o texto (não é uma reunião)."""
 

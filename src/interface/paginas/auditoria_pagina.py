@@ -16,8 +16,8 @@ def _curto(valor: str, tamanho: int = 12) -> str:
 def render() -> None:
     comum.titulo(
         "Auditoria",
-        "Log append-only com cadeia de hashes SHA-256. Ele nunca guarda conteúdo das "
-        "reuniões: só ids, contagens, status, nomes de arquivo e e-mails mascarados.",
+        "Registro de tudo o que foi feito, à prova de alteração (cadeia de hashes SHA-256). "
+        "Nunca guarda o conteúdo das reuniões: só ids, contagens, status, nomes de arquivo e e-mails mascarados.",
     )
     with st.container(border=True):
         colunas = st.columns([2, 1], vertical_alignment="bottom")

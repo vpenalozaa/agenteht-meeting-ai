@@ -515,7 +515,7 @@ def gerar(caminho: Path | None = None, hoje: date | None = None) -> ResumoDemo:
     return resumo
 
 
-# ── Exemplo da página Nova reunião (sem upload, sem Gemini) ───────────────
+# ── Exemplo da tela Nova ata (sem upload, sem Gemini) ──── ───────────────
 
 TRANSCRICAO_EXEMPLO = """\
 Marina Costa: Bom dia. Esta é a reunião de início do aplicativo de entregas do Cliente Fictício Beta.

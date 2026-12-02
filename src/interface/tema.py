@@ -238,7 +238,10 @@ h1,h2,h3{{letter-spacing:-.01em;}}
 .ah-cabecalho img{{height:44px;width:auto;border-radius:8px;}}
 .ah-cabecalho .ah-produto{{font-size:1.35rem;font-weight:700;color:var(--ah-texto);line-height:1.1;}}
 .ah-cabecalho .ah-marca{{font-size:.72rem;font-weight:700;letter-spacing:.16em;color:var(--ah-destaque);text-transform:uppercase;}}
-.ah-faixa-demo{{position:sticky;top:.25rem;z-index:50;display:flex;align-items:center;justify-content:center;gap:.5rem;
+/* Fixo ao rolar: o sticky vai no contêiner do Streamlit (o pai dele é a coluna inteira da página). */
+[data-testid="stElementContainer"]:has(.ah-faixa-demo){{
+  position:sticky;top:.5rem;z-index:50;}}
+.ah-faixa-demo{{display:flex;align-items:center;justify-content:center;gap:.5rem;
   margin:0 0 1rem;padding:.4rem .9rem;border:1px solid {misturar(paleta.cores['pendente'], paleta.superficie, .5)};
   border-radius:999px;background:{misturar(paleta.cores['pendente'], paleta.superficie, .12)};
   color:{paleta.cores['pendente']};font-size:.8rem;font-weight:600;letter-spacing:.05em;}}
@@ -313,11 +316,35 @@ h1,h2,h3{{letter-spacing:-.01em;}}
 [class*="st-key-perigo"] button:disabled{{opacity:.45;}}
 [data-testid="stExpander"] details{{border-radius:var(--ah-raio);}}
 
+/* Passos do fluxo (1 Enviar, 2 Processar, 3 Ver a ata) */
+.ah-passos{{display:flex;flex-wrap:wrap;gap:.6rem;list-style:none;margin:0 0 1.4rem !important;padding:0 !important;}}
+.ah-passos .ah-passo{{margin:0 !important;}}
+.ah-passo{{flex:1 1 170px;display:flex;align-items:center;gap:.65rem;padding:.7rem .9rem;border:1px solid var(--ah-borda);
+  border-radius:var(--ah-raio);background:var(--ah-superficie);color:var(--ah-suave);font-weight:600;font-size:.95rem;}}
+.ah-passo .ah-passo-num{{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:1.9rem;height:1.9rem;
+  border-radius:50%;border:2px solid var(--ah-borda);font-size:.88rem;font-weight:700;}}
+.ah-passo--atual{{border-color:var(--ah-primaria);color:var(--ah-texto);box-shadow:inset 0 0 0 1px var(--ah-primaria);}}
+.ah-passo--atual .ah-passo-num{{background:var(--ah-primaria);border-color:var(--ah-primaria);color:var(--ah-fundo);}}
+.ah-passo--feito{{color:var(--ah-texto);}}
+.ah-passo--feito .ah-passo-num{{border-color:var(--ah-destaque);color:var(--ah-destaque);}}
+
+/* Envio e botão principal */
+[data-testid="stFileUploaderDropzone"]{{min-height:8.5rem;border:2px dashed var(--ah-borda);border-radius:var(--ah-raio);
+  background:var(--ah-superficie);}}
+[data-testid="stFileUploaderDropzone"]:hover{{border-color:var(--ah-primaria);}}
+[class*="st-key-principal"] button{{min-height:3rem;font-size:1.05rem;font-weight:650;padding-left:1.6rem;padding-right:1.6rem;}}
+
 @media (max-width: 760px){{
   .block-container{{padding-left:1rem;padding-right:1rem;}}
   .ah-kpi .ah-kpi-valor,[data-testid="stMetricValue"]{{font-size:1.6rem;}}
   .ah-cabecalho .ah-produto{{font-size:1.1rem;}}
   .ah-grade{{grid-template-columns:1fr;}}
+  .ah-passo{{flex-basis:100%;}}
+  /* No celular a barra do Streamlit é opaca: o conteúdo começa abaixo dela e o banner fica fixo logo depois. */
+  .block-container{{padding-top:4.9rem;}}
+  [data-testid="stElementContainer"]:has(.ah-faixa-demo){{top:4.4rem;}}
+  .ah-faixa-demo{{font-size:.74rem;}}
+  [class*="st-key-principal"] button{{width:100%;}}
 }}
 """
 
@@ -527,6 +554,23 @@ def selo_integridade(integra: bool, total: int, motivo: str | None = None, prime
         f'<div class="ah-integridade ah-integridade--falha" role="alert"><span class="ah-integridade-icone" aria-hidden="true">🚨</span>'
         f'<div><div class="ah-integridade-titulo">Adulteração detectada</div><div>{esc(detalhe)}</div></div></div>'
     )
+
+
+PASSOS = ("Enviar a reunião", "Processar", "Ver a ata")
+
+
+def passos(atual: int, rotulos: tuple[str, ...] = PASSOS) -> str:
+    """Os passos do fluxo, com o atual destacado (aria-current) e os feitos com ✓."""
+    itens = []
+    for numero, rotulo in enumerate(rotulos, start=1):
+        estado = "feito" if numero < atual else "atual" if numero == atual else "proximo"
+        marca = "✓" if numero < atual else str(numero)
+        aria = ' aria-current="step"' if numero == atual else ""
+        itens.append(
+            f'<li class="ah-passo ah-passo--{estado}"{aria}><span class="ah-passo-num" aria-hidden="true">'
+            f'{marca}</span><span>{esc(rotulo)}</span></li>'
+        )
+    return f'<ol class="ah-passos" aria-label="Etapas: passo {atual} de {len(rotulos)}">{"".join(itens)}</ol>'
 
 
 def faixa_demo(texto: str) -> str:

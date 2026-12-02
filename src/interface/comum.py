@@ -10,6 +10,7 @@ HTML só entra na página por `mostrar()`, com componentes de tema.py (que
 escapam todo texto vindo de dados).
 """
 
+import base64
 import threading
 from pathlib import Path
 
@@ -191,6 +192,121 @@ def mostrar_ata(ata: Ata) -> None:
         mostrar(tema.lista([p.pergunta for p in ata.perguntas_abertas]))
     else:
         vazio("Nenhuma pergunta em aberto", "Dúvidas sem resposta na reunião aparecem aqui.", "❓")
+
+
+def previa_html(html: str, altura: int) -> None:
+    """Prévia da ata em HTML num iframe com URL `data:`: o conteúdo fica numa
+    origem opaca, sem acesso ao app (o `srcdoc` do st.iframe teria acesso de
+    mesma origem). O HTML da ata já escapa todo texto; isto é a 2ª camada."""
+    dados = base64.b64encode(html.encode("utf-8")).decode("ascii")
+    st.iframe(f"data:text/html;charset=utf-8;base64,{dados}", height=altura,
+              alt="Prévia da ata em HTML")
+
+
+def texto_da_ata(ata: Ata) -> str:
+    """A ata em texto simples, para copiar e colar (e-mail, chat, documento)."""
+    linhas = [f"{ata.tipo_reuniao} · {ata.data_reuniao or 'data não identificada'}", "", "RESUMO", ata.resumo]
+    if ata.decisoes:
+        linhas += ["", "DECISÕES"] + [f"- {d.decisao}" + (f" ({d.contexto})" if d.contexto else "") for d in ata.decisoes]
+    if ata.tarefas:
+        linhas += ["", "TAREFAS"] + [
+            f"- {t.tarefa} · Responsável: {t.responsavel or '—'} · Prazo: {t.prazo_exibicao() or '—'}" for t in ata.tarefas]
+    if ata.riscos:
+        linhas += ["", "RISCOS"] + [f"- {r.descricao}" + (f" (severidade {r.severidade})" if r.severidade else "")
+                                    for r in ata.riscos]
+    if ata.perguntas_abertas:
+        linhas += ["", "PERGUNTAS EM ABERTO"] + [f"- {p.pergunta}" for p in ata.perguntas_abertas]
+    return "\n".join(linhas)
+
+
+def mostrar_ata_em_abas(ata: Ata, transcricao: str | None = None, html: str | None = None) -> None:
+    """A ata em abas: Resumo, Decisões, Tarefas, Riscos, Perguntas em aberto e,
+    quando houver, Transcrição e Ata em HTML (prévia). Os botões de baixar e
+    aprovar ficam com a página (cada uma decide qual é o principal)."""
+    st.caption(f"{ata.tipo_reuniao} · {ata.data_reuniao or 'data não identificada'}")
+    nomes = ["📝 Resumo", f"🎯 Decisões ({len(ata.decisoes)})", f"✅ Tarefas ({len(ata.tarefas)})",
+             f"⚠️ Riscos ({len(ata.riscos)})", f"❓ Perguntas em aberto ({len(ata.perguntas_abertas)})"]
+    if transcricao is not None:
+        nomes.append("🎙️ Transcrição")
+    if html is not None:
+        nomes.append("📄 Ata em HTML")
+    abas = iter(st.tabs(nomes))
+    with next(abas):
+        mostrar(tema.resumo(ata.resumo))
+        st.markdown("**📋 Copiar a ata em texto** (use o ícone de copiar no canto do quadro)")
+        st.code(texto_da_ata(ata), language=None, wrap_lines=True)
+    with next(abas):
+        if ata.decisoes:
+            mostrar(tema.grade([tema.cartao_decisao(d.decisao, d.contexto) for d in ata.decisoes]))
+        else:
+            vazio("Nenhuma decisão registrada", "Decisões fechadas na reunião aparecem aqui.", "🎯")
+    with next(abas):
+        if ata.tarefas:
+            st.dataframe(tabela_tarefas_da_ata(ata), hide_index=True, width="stretch")
+        else:
+            vazio("Nenhuma tarefa definida", "Itens de ação com responsável e prazo aparecem aqui.", "✅")
+    with next(abas):
+        if ata.riscos:
+            mostrar(tema.lista_riscos([(r.severidade, r.descricao) for r in ata.riscos]))
+        else:
+            vazio("Nenhum risco levantado", "Bloqueios e pontos de atenção aparecem aqui.", "⚠️")
+    with next(abas):
+        if ata.perguntas_abertas:
+            mostrar(tema.lista([p.pergunta for p in ata.perguntas_abertas]))
+        else:
+            vazio("Nenhuma pergunta em aberto", "Dúvidas sem resposta na reunião aparecem aqui.", "❓")
+    if transcricao is not None:
+        with next(abas):
+            st.code(transcricao, language=None, wrap_lines=True)
+    if html is not None:
+        with next(abas):
+            st.caption("Prévia da ata como ela sai no e-mail e no arquivo baixado.")
+            previa_html(html, 640)
+
+
+# ── Navegação: 3 páginas principais e as avançadas em "Configurações" ─────
+
+PAGINA_NOVA_ATA = "🎙️ Nova ata"
+PAGINA_ATAS = "📚 Minhas atas"
+PAGINA_TAREFAS = "✅ Tarefas"
+PRINCIPAIS = (PAGINA_NOVA_ATA, PAGINA_ATAS, PAGINA_TAREFAS)
+PAGINA_AUDITORIA = "🧾 Auditoria"
+PAGINA_GOVERNANCA = "🛡️ Governança e privacidade"
+PAGINA_FOLLOWUP = "📬 Follow-up (simulação)"
+AVANCADAS = (PAGINA_AUDITORIA, PAGINA_GOVERNANCA, PAGINA_FOLLOWUP)
+CHAVE_PAGINA, CHAVE_MENU, CHAVE_AVANCADO = "pagina", "menu_principal", "menu_avancado"
+
+
+def pagina_atual() -> str:
+    return st.session_state.get(CHAVE_PAGINA, PAGINA_NOVA_ATA)
+
+
+def ir_para(pagina: str) -> None:
+    """Troca de página (usar como on_click/on_change: roda antes dos widgets)."""
+    st.session_state[CHAVE_PAGINA] = pagina
+    st.session_state[CHAVE_MENU] = pagina if pagina in PRINCIPAIS else None
+    st.session_state[CHAVE_AVANCADO] = pagina if pagina in AVANCADAS else None
+
+
+def _ao_escolher(chave: str) -> None:
+    if valor := st.session_state.get(chave):
+        ir_para(valor)
+
+
+def menu_lateral() -> str:
+    """Menu enxuto: as 3 páginas principais e, recolhido, "Configurações"."""
+    if CHAVE_PAGINA not in st.session_state:
+        ir_para(PAGINA_NOVA_ATA)
+    st.radio("Navegação", PRINCIPAIS, key=CHAVE_MENU, label_visibility="collapsed",
+             on_change=_ao_escolher, args=(CHAVE_MENU,))
+    with st.expander("⚙️ Configurações", expanded=pagina_atual() in AVANCADAS):
+        st.radio("Configurações", AVANCADAS, key=CHAVE_AVANCADO, label_visibility="collapsed",
+                 on_change=_ao_escolher, args=(CHAVE_AVANCADO,))
+    return pagina_atual()
+
+
+def mostrar_passos(atual: int) -> None:
+    mostrar(tema.passos(atual))
 
 
 def _escapar(texto: str) -> str:
