@@ -102,6 +102,7 @@ st.caption(f"Até {tp.TAMANHO_MAXIMO_MB} MB e {tp.DURACAO_MAXIMA_MINUTOS} minuto
            "áudio (.mp3 ou .m4a): é bem menor que o vídeo. Não envie dados confidenciais ou de terceiros.")
 
 if st.button("Gerar ata", type="primary", disabled=arquivo is None):
+    aviso = None  # (tipo, texto, ícone): mostrado FORA da caixa de progresso, que fecha no fim
     with st.status("Processando a reunião...", expanded=True) as status:
         def avancar(etapa: str) -> None:
             status.update(label=ETAPAS.get(etapa, "Processando..."))
@@ -110,18 +111,20 @@ if st.button("Gerar ata", type="primary", disabled=arquivo is None):
         try:
             resultado = tp.processar(id_sessao, arquivo.name, arquivo.getvalue(), config, ao_avancar=avancar)
         except tp.GuardrailEntrada as erro:
-            status.update(label="Guardrail de entrada atuou", state="error")
-            st.warning(str(erro), icon="🛡️")
+            status.update(label="Guardrail de entrada atuou", state="error", expanded=False)
+            aviso = ("warning", str(erro), "🛡️")
         except tp.LimiteAtingido as erro:
-            status.update(label="Limite da demonstração", state="error")
-            st.error(str(erro), icon="📏")
+            status.update(label="Limite da demonstração", state="error", expanded=False)
+            aviso = ("error", str(erro), "📏")
         except Exception as erro:  # noqa: BLE001 - nunca stack trace para o visitante
             LOG.warning("demo de teste: falha ao processar (%s)", type(erro).__name__)
-            status.update(label="Não foi possível gerar a ata", state="error")
-            st.error(tp.mensagem_amigavel(erro), icon="⚠️")
+            status.update(label="Não foi possível gerar a ata", state="error", expanded=False)
+            aviso = ("error", tp.mensagem_amigavel(erro), "⚠️")
         else:
             resultados.insert(0, resultado)
             status.update(label="Ata pronta!", state="complete", expanded=False)
+    if aviso:
+        getattr(st, aviso[0])(aviso[1], icon=aviso[2])
 
 # ── Resultado ─────────────────────────────────────────────────────────────
 
