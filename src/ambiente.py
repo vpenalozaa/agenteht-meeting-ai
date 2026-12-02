@@ -41,6 +41,10 @@ class IndisponivelNaDemo(RuntimeError):
 
 
 _travado = False
+# Demo de teste (demo_teste/): analisa reuniões de verdade, mas nunca lê o
+# .env; a chave do modelo vem de st.secrets por `definir_chave_api`.
+_teste_travado = False
+_chave_api: str | None = None
 
 
 def demo_pedido() -> bool:
@@ -63,13 +67,40 @@ def travar_demo() -> None:
 
 def destravar_demo() -> None:
     """Só para os testes (a demo pública nunca destrava)."""
-    global _travado
+    global _travado, _teste_travado, _chave_api
     _travado = False
+    _teste_travado = False
+    _chave_api = None
+
+
+def travar_teste() -> None:
+    """Liga a demo de teste neste processo: o .env nunca é lido e as variáveis
+    de chave saem do ambiente. Diferente de `travar_demo`, a análise e a
+    transcrição continuam permitidas (com a chave de `definir_chave_api`)."""
+    global _teste_travado
+    _teste_travado = True
+    for nome in VARIAVEIS_SENSIVEIS:
+        os.environ.pop(nome, None)
+
+
+def teste_travado() -> bool:
+    return _teste_travado
+
+
+def definir_chave_api(chave: str | None) -> None:
+    """Chave do modelo vinda de fora do .env (st.secrets na demo de teste).
+    Só fica na memória do processo, nunca no ambiente nem em disco."""
+    global _chave_api
+    _chave_api = (chave or "").strip() or None
+
+
+def chave_api() -> str | None:
+    return _chave_api
 
 
 def carregar_env() -> bool:
     """Lê ARQUIVO_ENV sem sobrescrever o ambiente; na demo, não lê nada."""
-    if demo_travado():
+    if demo_travado() or teste_travado():
         return False
     return dotenv.load_dotenv(ARQUIVO_ENV)
 

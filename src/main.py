@@ -1679,6 +1679,9 @@ def comando_limpar_dados(argumentos: list[str]) -> int:
 
 APP_INTERFACE = _RAIZ / "src" / "interface" / "app.py"
 ENDERECO_INTERFACE = "127.0.0.1"
+# O config.toml limita o upload a 25 MB (demo de teste na nuvem); localmente,
+# gravações de reunião inteiras passam de 300 MB.
+UPLOAD_MAXIMO_LOCAL_MB = 1024
 
 
 def _porta(texto: str) -> int:
@@ -1721,6 +1724,7 @@ def comando_interface(argumentos: list[str]) -> int:
         "--server.port", str(args.porta),
         "--browser.serverAddress", ENDERECO_INTERFACE,
         "--browser.gatherUsageStats", "false",
+        "--server.maxUploadSize", str(UPLOAD_MAXIMO_LOCAL_MB),
     ]
     modo = " (modo demonstração)" if args.demo else ""
     print(f"🌐  Abrindo a interface{modo} em http://{ENDERECO_INTERFACE}:{args.porta} (Ctrl+C encerra).")

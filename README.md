@@ -1227,6 +1227,45 @@ python src/main.py interface --demo   # gera, se faltar, e abre a interface
 
 As capturas de tela da interface ficam em [`docs/img/`](docs/img/).
 
+### Demo de teste (com código de acesso)
+
+Uma segunda demo, separada da travada, em que o visitante envia uma reunião
+de teste e vê a transcrição, a ata, o HTML (prévia e download) e uma prévia
+**simulada** do e-mail. Entrada: `demo_teste/streamlit_app.py`, com
+dependências próprias em `demo_teste/requirements.txt` (as mesmas versões da
+raiz e mais só o necessário para analisar e transcrever). A demo travada não
+muda.
+
+- **Acesso:** a tela inicial pede um código. Os códigos e a chave do modelo
+  ficam só em `st.secrets`, na seção `[demo_teste]` (nunca no repositório
+  nem no `.env`). A comparação usa `hmac.compare_digest`, e 5 erros
+  bloqueiam a sessão.
+- **Isolamento:** cada sessão tem uma pasta temporária e um SQLite próprios.
+  A memória entre reuniões vale só dentro da sessão. **Apagar meus dados**
+  ou 30 minutos sem uso apagam tudo. O `.env` nunca é lido, e o n8n, o
+  Trello e o e-mail não são chamados.
+- **Limites (antes de qualquer chamada à API):** arquivo de até 25 MB
+  (também no servidor, por `server.maxUploadSize`), áudio ou vídeo de até
+  10 minutos, texto de até 60 mil caracteres, 3 reuniões por sessão e um
+  teto diário global (em memória; zera ao reiniciar).
+- **Guardrails visíveis:** texto que não é reunião é barrado antes de gastar
+  a API, e responsável que não aparece na transcrição vira "não
+  identificado", com aviso na tela.
+- **Sem conteúdo nos logs:** o que o agente imprime (nomes, trechos) não sai
+  do processo durante o processamento.
+
+Para testar localmente, crie `.streamlit/secrets.toml` (já ignorado pelo
+Git) com:
+
+```toml
+[demo_teste]
+codigos_acesso = ["um-codigo-seu"]
+gemini_api_key = "sua-chave"
+# opcionais: teto_diario = 30, reunioes_por_sessao = 3
+```
+
+e rode `streamlit run demo_teste/streamlit_app.py --server.address 127.0.0.1`.
+
 ### Robustez
 
 - **SQLite:** cada operação abre e fecha a própria conexão, então as threads
