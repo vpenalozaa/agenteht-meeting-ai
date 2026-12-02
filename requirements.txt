@@ -1,9 +1,16 @@
 # Demo pública e interface (Streamlit Community Cloud instala só este arquivo).
 # Nada de IA, Trello ou e-mail aqui: na demo tudo isso fica indisponível.
 # Para o agente completo: pip install -r requirements-completo.txt
-streamlit
-pandas
-pydantic
-python-dotenv
-requests
-httpx
+#
+# Versões fixas para o deploy ser reprodutível: testadas com Python 3.12, num
+# venv limpo, com o repositório somente leitura (Etapa 10). numpy e pyarrow
+# vêm do streamlit/pandas, mas ficam fixos porque a nuvem trocava o pyarrow.
+streamlit==1.68.0
+altair==6.3.0
+pandas==3.1.2
+numpy==2.5.5
+pyarrow==24.0.0
+pydantic==2.14.4
+python-dotenv==1.2.4
+requests==2.34.2
+httpx==0.29.0

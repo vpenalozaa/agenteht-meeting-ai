@@ -1,16 +1,21 @@
 # Interface web do AgenteHT: sem telemetria, temas e fontes locais.
-# O endereço do servidor NÃO fica aqui (a nuvem precisa controlá-lo): no uso
-# local, `python src/main.py interface` passa --server.address 127.0.0.1.
+#
+# Vale para a nuvem (Streamlit Community Cloud) e para o uso local, então NÃO
+# fixe aqui server.port, server.address, server.headless nem
+# browser.serverAddress: a nuvem controla porta e endereço, e o headless fica
+# no padrão do Streamlit (ligado em Linux sem tela, como na nuvem). Um
+# `headless = false` aqui fazia a nuvem parar no prompt de e-mail do
+# "Welcome to Streamlit" e o app nunca subia. No uso local,
+# `python src/main.py interface` passa --server.address 127.0.0.1.
 
 [server]
-headless = false
-runOnSave = false
+# Nunca pergunta o e-mail no terminal (na nuvem não há quem responda).
+showEmailPrompt = false
 # Serve src/interface/static/ (as fontes ficam no próprio app: nenhuma
 # requisição externa do navegador).
 enableStaticServing = true
 
 [browser]
-serverAddress = "127.0.0.1"
 gatherUsageStats = false
 
 [client]

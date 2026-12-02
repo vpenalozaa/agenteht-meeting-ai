@@ -7,6 +7,7 @@ enfraquecem a trava e confirmam que o teste correspondente falha.
 import hashlib
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -359,9 +360,13 @@ def test_demo_funciona_sem_env_e_sem_chaves(tmp_path):
 
 
 def test_requirements_so_tem_o_necessario_para_a_demo():
-    pacotes = {l.strip().casefold() for l in (RAIZ / "requirements.txt").read_text(encoding="utf-8").splitlines()
-               if l.strip() and not l.startswith(("#", "-r"))}
-    assert pacotes == {"streamlit", "pandas", "pydantic", "python-dotenv", "requests", "httpx"}
+    linhas = [l.strip() for l in (RAIZ / "requirements.txt").read_text(encoding="utf-8").splitlines()
+              if l.strip() and not l.startswith(("#", "-r"))]
+    # Etapa 10: toda versão fixa (==), para o deploy na nuvem ser reprodutível.
+    assert all(re.fullmatch(r"[A-Za-z0-9_.-]+==[0-9][0-9A-Za-z.]*", l) for l in linhas), linhas
+    pacotes = {l.split("==")[0].casefold() for l in linhas}
+    assert pacotes == {"streamlit", "altair", "pandas", "numpy", "pyarrow", "pydantic", "python-dotenv",
+                       "requests", "httpx"}
     dev = (RAIZ / "requirements-dev.txt").read_text(encoding="utf-8")
     assert "playwright" in dev and "pytest" in dev
 
