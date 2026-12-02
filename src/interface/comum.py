@@ -44,6 +44,35 @@ def mostrar(html_seguro: str) -> None:
 
 _TRAVA_DEMO = threading.Lock()
 
+# Endereços em que a interface com dados reais pode escutar: só a própria máquina.
+ENDERECOS_LOCAIS = frozenset({"127.0.0.1", "localhost", "::1"})
+MENSAGEM_REDE_BLOQUEADA = (
+    "**Interface bloqueada: dados reais expostos na rede.** O servidor está configurado "
+    "para escutar em `{endereco}`, e a interface não tem login. Com dados reais, ela só "
+    "abre em 127.0.0.1. Use `python src/main.py interface` (ou `--demo` para a "
+    "demonstração com dados fictícios)."
+)
+
+
+def endereco_local(endereco: object) -> bool:
+    """True só para loopback; vazio/None (Streamlit escuta em tudo) é rede."""
+    return isinstance(endereco, str) and endereco.strip().casefold() in ENDERECOS_LOCAIS
+
+
+def exigir_rede_local() -> None:
+    """Trava de rede: fora da demo, recusa iniciar se o servidor não for só local.
+
+    Chamar antes de qualquer leitura de dados (antes de preparar()). A demo
+    roda em qualquer endereço, porque só tem dados fictícios (é o caso da nuvem).
+    """
+    if demo.demo_ligado():
+        return
+    endereco = st.get_option("server.address")
+    if not endereco_local(endereco):
+        st.error(MENSAGEM_REDE_BLOQUEADA.format(endereco=endereco or "todas as interfaces (0.0.0.0)"),
+                 icon="🔒")
+        st.stop()
+
 
 def id_da_sessao() -> str | None:
     """Id da sessão do Streamlit em execução (None fora de uma sessão)."""

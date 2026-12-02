@@ -3,8 +3,10 @@
     python src/main.py interface                 # dados reais, só em 127.0.0.1
     python src/main.py interface --demo          # banco de demonstração, sem chamadas externas
 
-Não rode este arquivo direto com `streamlit run`: sem --server.address
-127.0.0.1 o Streamlit escuta em todas as interfaces de rede, e não há login.
+Se o Streamlit escutar em qualquer endereço que não seja 127.0.0.1/localhost
+(ex.: `streamlit run` direto, que escuta em todas as interfaces), a interface
+com dados reais se recusa a iniciar (comum.exigir_rede_local). A demo roda
+em qualquer endereço.
 
 Toda regra de negócio vem da camada de serviços (servicos.py); as páginas só
 mostram dados e chamam as ações.
@@ -44,6 +46,7 @@ st.set_page_config(
     page_icon=str(comum.LOGO) if comum.LOGO.is_file() else "📋",
     layout="wide",
 )
+comum.exigir_rede_local()  # antes de qualquer leitura de dados
 comum.preparar()
 
 with st.sidebar:
