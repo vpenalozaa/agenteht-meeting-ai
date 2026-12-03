@@ -227,7 +227,7 @@ def test_simular_followup_mostra_emails_mascarados(app):
     assert "***@exemplo.com" in textos
     for email in demo.RESPONSAVEIS_DEMO.values():
         assert email not in textos
-    assert "followup" in textos and "limpar-dados --aplicar" in textos
+    assert "rotina agendada do follow-up" in textos and "python" not in textos
 
 
 # ── Auditoria e configuração ──────────────────────────────────────────────
@@ -505,3 +505,73 @@ def test_banner_da_demo_fica_fixo_ao_rolar():
     celular = css.split("@media (max-width: 760px)", 1)[1]
     assert '[data-testid="stElementContainer"]:has(.ah-faixa-demo){top:4.4rem;}' in celular
     assert ".block-container{padding-top:4.9rem;}" in celular
+
+
+# ── Textos sem código: nada de comandos, caminhos, variáveis, URLs ou n8n ──
+
+import re  # noqa: E402
+
+_CODIGO = re.compile(
+    r"python |src/|docs/|config/|output/|transcricoes/|data/|\.env\b|\.py\b|127\.0\.0\.1|https?://|"
+    r"limpar-dados|--[a-z]|\bn8n\b|\b[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}\b")
+
+
+def _tudo_na_tela(at: AppTest) -> str:
+    """Textos visíveis, rótulos e ajudas dos widgets, da página e da lateral."""
+    partes = [_textos(at)]
+    for grupo in (at, at.sidebar):
+        partes += [str(m.value) for m in grupo.markdown] + [str(c.value) for c in grupo.caption]
+    for tipo in ("button", "checkbox", "toggle", "text_area", "text_input", "selectbox", "date_input",
+                 "file_uploader", "download_button", "expander", "tabs", "metric"):
+        for w in at.get(tipo):
+            for campo in ("label", "help"):
+                partes.append(str(getattr(w.proto, campo, "") or ""))
+    return "\n".join(partes)
+
+
+def _sem_codigo(at: AppTest, onde: str) -> None:
+    # Só o que o usuário lê: as tags e classes do HTML dos componentes não aparecem na tela.
+    texto = re.sub(r"<[^>]+>", " ", _tudo_na_tela(at))
+    # Na tabela de tarefas o link do cartão aparece como "abrir" (LinkColumn); o endereço
+    # do Trello só está nos dados por trás da coluna.
+    texto = re.sub(r"https://trello\.com/[^,\s]+", "abrir", texto)
+    achados = sorted({m.group() for m in _CODIGO.finditer(texto)})
+    assert not achados, (onde, achados)
+
+
+@pytest.mark.parametrize("modo", ["demo", "local"])
+def test_nenhuma_tela_mostra_codigo(modo, request):
+    at = request.getfixturevalue("app" if modo == "demo" else "app_local")
+    for pagina in PAGINAS:
+        _ir(at, pagina)
+        _sem_codigo(at, f"{modo}: {pagina}")
+    # Telas com ações abertas: ata em rascunho, exemplo pronto, simulações.
+    _abrir_ata(at, servicos.listar_atas("rascunho")[0].id)
+    _sem_codigo(at, f"{modo}: rascunho aberto")
+    _ir(at, comum.PAGINA_NOVA_ATA)
+    _botao(at, "🧪 Usar reunião de exemplo").click().run()
+    _sem_codigo(at, f"{modo}: exemplo pronto")
+    _ir(at, comum.PAGINA_FOLLOWUP)
+    _botao(at, "📬 Simular follow-up").click().run()
+    _sem_codigo(at, f"{modo}: follow-up simulado")
+
+
+def test_lateral_local_sem_a_mensagem_tecnica():
+    at = AppTest.from_file(APP, default_timeout=TEMPO).run()
+    lateral = "\n".join(str(c.value) for c in at.sidebar.caption)
+    assert "127.0.0.1" not in lateral and "linha de comando" not in lateral
+    assert "Seus dados ficam neste computador" in _textos(at)
+
+
+@pytest.mark.parametrize("bruto, limpo", [
+    ("Configure TRELLO_LISTA_EM_ANDAMENTO no .env para mover o cartão.", "Falta concluir a configuração do Trello."),
+    ("Nenhum endereço de teste (AGENTEHT_EMAIL_TESTE ou FOLLOWUP_EMAIL_TESTE no .env). Use produção.",
+     "Nenhum endereço de teste. Use produção."),
+    ("E-mail não disparado: não houve conexão com http://127.0.0.1:5678/webhook/nova-ata (o n8n está rodando?).",
+     "E-mail não disparado: não houve conexão com o serviço de envio."),
+    ("Faltam listas (use: python src/main.py trello quadros).", "Faltam listas."),
+    ("o n8n respondeu com o erro HTTP 500", "o serviço de e-mail respondeu com o erro HTTP 500"),
+    ("Teste: 1 e-mail para t***@exemplo.com (ata #3).", "Teste: 1 e-mail para t***@exemplo.com (ata #3)."),
+])
+def test_mensagens_tecnicas_viram_texto_simples(bruto, limpo):
+    assert comum.para_tela(bruto) == limpo

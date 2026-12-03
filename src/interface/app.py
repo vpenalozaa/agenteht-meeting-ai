@@ -52,16 +52,11 @@ comum.preparar()
 
 with st.sidebar:
     escolha = comum.menu_lateral()
-    st.divider()
     if servicos.modo_demo():
+        st.divider()
         st.caption(
             "Demonstração com dados fictícios. Cada visitante usa uma cópia temporária, "
             "apagada depois. Envio de arquivos, IA, Trello e e-mail: indisponíveis na demonstração."
-        )
-    else:
-        st.caption(
-            "Interface local (127.0.0.1), sem login. O envio real do follow-up e a "
-            "limpeza de dados ficam na linha de comando."
         )
 
 PAGINAS[escolha]()

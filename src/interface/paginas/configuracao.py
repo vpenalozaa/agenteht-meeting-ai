@@ -8,17 +8,6 @@ import streamlit as st
 import servicos
 from interface import comum, tema
 
-GOVERNANCA = comum.RAIZ / "docs" / "GOVERNANCA.md"
-
-
-def _governanca_sem_mermaid(texto: str) -> str:
-    """O markdown do Streamlit não desenha Mermaid: troca o bloco por um aviso."""
-    return re.sub(
-        r"```mermaid.*?```",
-        "_(Diagrama do fluxo de dados: veja docs/GOVERNANCA.md no GitHub ou num visualizador de Mermaid.)_",
-        texto,
-        flags=re.DOTALL,
-    )
 
 
 def _estado_sim_nao(valor: str) -> str:
@@ -80,9 +69,9 @@ def render() -> None:
     colunas[1].metric("Anonimização", estado.get("Anonimização ligada", "—"), border=True,
                       help="Dados pessoais viram marcadores antes do envio ao Gemini.")
     colunas[2].metric("Retenção (dias)", estado.get("Retenção de transcrições e HTMLs (dias)", "—"), border=True,
-                      help="Prazo do limpar-dados para transcrições em cache e HTMLs.")
+                      help="Depois desse prazo, transcrições e atas em HTML antigas podem ser apagadas.")
 
-    comum.secao("Estado da configuração", "Os valores ficam no .env e nunca aparecem aqui; e-mails aparecem mascarados.", "⚙️")
+    comum.secao("Estado da configuração", "Só mostramos se cada item está configurado; senhas e chaves nunca aparecem aqui.", "⚙️")
     for grupo in dict.fromkeys(i.grupo for i in itens):
         with st.container(border=True):
             st.markdown(f"**{grupo}**")
@@ -91,7 +80,7 @@ def render() -> None:
                 hide_index=True, width="stretch",
             )
 
-    comum.secao("Retenção (simulação)", "A limpeza real só roda pela linha de comando.", "🧽")
+    comum.secao("Retenção (simulação)", "O que seria apagado hoje pela limpeza de dados antigos. Nada é apagado por aqui.", "🧽")
     try:
         expurgo = servicos.simular_limpeza()
     except servicos.ServicoError as erro:
@@ -104,11 +93,8 @@ def render() -> None:
                                                              ("Backups do banco", "backups", "💾"))):
             with coluna:
                 comum.mostrar(tema.cartao_kpi(rotulo, por[chave], "seriam apagados hoje", icone))
-        st.caption(f"Total: {len(expurgo.candidatos)} arquivo(s). Para aplicar: `python src/main.py limpar-dados --aplicar`.")
+        st.caption(f"Total: {len(expurgo.candidatos)} arquivo(s).")
 
-    comum.secao("Documento de governança", "docs/GOVERNANCA.md: fluxo de dados, controles, riscos e LGPD.", "📘")
-    if GOVERNANCA.is_file():
-        with st.container(border=True):
-            st.markdown(_governanca_sem_mermaid(GOVERNANCA.read_text(encoding="utf-8")))
-    else:
-        comum.vazio("docs/GOVERNANCA.md não encontrado", "Restaure o arquivo do repositório.", "📘")
+    comum.secao("Documento de governança", "Como o produto trata os dados das reuniões: controles, riscos e LGPD.", "📘")
+    with st.container(border=True):
+        st.markdown(GOVERNANCA_RESUMIDA)

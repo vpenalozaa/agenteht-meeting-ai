@@ -595,7 +595,7 @@ def cabecalho_app(subtitulo: str) -> str:
 
 
 def rodape(modo_demo: bool) -> str:
-    onde = "Demonstração pública · modo demonstração" if modo_demo else "Interface local (127.0.0.1) · dados locais"
+    onde = "Demonstração pública · modo demonstração" if modo_demo else "Seus dados ficam neste computador"
     return (
         f'<div class="ah-rodape"><span>{esc(NOME_PRODUTO)} v{esc(VERSAO)} · {esc(MARCA)}</span>'
         f"<span>{esc(onde)}</span></div>"

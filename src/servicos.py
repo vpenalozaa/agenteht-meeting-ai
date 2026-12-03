@@ -219,11 +219,10 @@ def _enviar_email(
     if modo_demo():
         simulacao = plano.descricao() if plano.enviar else plano.motivo
         return (
-            Efeito(True, "Gravar o HTML em output/: indisponível na demonstração (modo demonstração: "
-                          "o HTML só aparece na tela).",
+            Efeito(True, "Salvar a ata em HTML: indisponível na demonstração (a ata só aparece na tela).",
                    simulado=True),
-            Efeito(True, _limpo("E-mail não enviado: indisponível na demonstração (modo demonstração: o n8n "
-                                "não é chamado). "
+            Efeito(True, _limpo("E-mail não enviado: indisponível na demonstração (modo demonstração: "
+                                "nada é enviado). "
                                 f"Simulação — {simulacao}"), simulado=True),
         )
     try:
@@ -234,7 +233,7 @@ def _enviar_email(
     html = Efeito(True, f"HTML salvo em {arquivo.name}.")
     aviso = notificacao.avisar_ata(arquivo.name, registro.id, plano=plano, origem=origem, por=por)
     if aviso.enviado:
-        return html, Efeito(True, _limpo(f"n8n notificado para o envio da ata. {plano.descricao()}"))
+        return html, Efeito(True, _limpo(f"Ata encaminhada para envio por e-mail. {plano.descricao()}"))
     if not plano.enviar:
         return html, Efeito(False, _limpo(plano.motivo or "E-mail não enviado."))
     return html, Efeito(False, _limpo(f"E-mail não disparado: {aviso.motivo}."))
@@ -489,17 +488,17 @@ def configuracao_segura() -> list[ItemConfiguracao]:
 
     item("Modo", "Modo demonstração", _sim(modo_demo()))
     item("Gemini", "Chave da API configurada", _sim(_definida("GEMINI_API_KEY")))
-    item("Gemini", "Modelo escolhido no .env", _sim(_definida("GEMINI_MODEL")))
+    item("Gemini", "Modelo de IA escolhido", _sim(_definida("GEMINI_MODEL")))
     item("Trello", "Credenciais configuradas", _sim(_definida("TRELLO_API_KEY") and _definida("TRELLO_TOKEN")))
     listas = sum(_definida(v) for v in trello.VAR_LISTA.values())
     item("Trello", "Listas configuradas", f"{listas} de {len(trello.VAR_LISTA)}")
     item("Trello", "Envio automático após aprovar", _sim(_ligado(VAR_ENVIO_AUTOMATICO)))
     url = notificacao.url_do_webhook()
-    item("n8n", "Webhook da ata", "padrão (local)" if url == notificacao.N8N_WEBHOOK_URL_PADRAO
-         else "personalizado")
+    item("E-mail da ata", "Serviço de envio", "padrão (neste computador)"
+         if url == notificacao.N8N_WEBHOOK_URL_PADRAO else "personalizado")
     envio = notificacao.carregar_config()
     item("E-mail da ata", "Endereço de teste (modo teste)",
-         f"{followup.mascarar_email(envio.email_teste)} ({envio.variavel_teste})"
+         f"{followup.mascarar_email(envio.email_teste)}"
          if envio.email_teste else "não definido (nada é enviado sem a opção de produção)")
     item("E-mail da ata", "Destinatário padrão antigo (só em modo teste)",
          followup.mascarar_email(envio.email_padrao) if envio.email_padrao else "não definido")
@@ -508,7 +507,7 @@ def configuracao_segura() -> list[ItemConfiguracao]:
         item("Follow-up", "E-mail de teste", followup.mascarar_email(fu.email_teste) if fu.email_teste else "não definido")
         item("Follow-up", "Intervalo entre cobranças (dias)", fu.intervalo_dias)
     except followup.FollowupError:
-        item("Follow-up", "Configuração", "inválida (veja o .env)")
+        item("Follow-up", "Configuração", "inválida")
     try:
         mapeados = len(followup.carregar_responsaveis())
     except followup.FollowupError:
@@ -523,7 +522,7 @@ def configuracao_segura() -> list[ItemConfiguracao]:
         item("Governança", "Retenção de backups (dias)",
              f"{ret.dias_backups} (os {privacidade.BACKUPS_SEMPRE_MANTIDOS} mais recentes ficam sempre)")
     except privacidade.PrivacidadeError:
-        item("Governança", "Retenção", "inválida (veja o .env)")
+        item("Governança", "Retenção", "inválida")
     return itens
 
 
@@ -574,7 +573,7 @@ def mensagem_de_erro_da_analise(erro: Exception) -> str:
     texto = str(erro)
     if "Cota diária" in texto or "cota diária" in texto:
         return ("A cota diária do Gemini acabou em todos os modelos tentados. Tente de novo "
-                "depois da meia-noite no horário do Pacífico ou troque GEMINI_MODEL no .env.")
+                "depois da meia-noite no horário do Pacífico.")
     if "não parece ser uma transcrição" in texto:
         return ("O arquivo não parece ser a transcrição de uma reunião: são necessárias falas no "
                 "formato \"Nome: fala\" de pelo menos duas pessoas. Nada foi enviado ao modelo.")
@@ -582,7 +581,7 @@ def mensagem_de_erro_da_analise(erro: Exception) -> str:
         return ("O Gemini está sobrecarregado ou instável (erro 503) mesmo depois das novas "
                 "tentativas. Espere alguns minutos e tente de novo.")
     if "GEMINI_API_KEY" in texto:
-        return "A chave do Gemini não está configurada no .env."
+        return "A chave do Gemini não está configurada."
     return _limpo(texto)
 
 

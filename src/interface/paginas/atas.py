@@ -49,7 +49,7 @@ def _opcao_producao(total: int, chave: str) -> tuple[bool, int | None, bool]:
     producao = st.checkbox(
         "Enviar aos destinatários reais", value=False, key=f"producao_{chave}",
         help=None if servicos.modo_demo() else
-        "Desmarcado, vale o modo teste: tudo vai para o endereço de teste do .env.",
+        "Desmarcado, a ata vai só para o e-mail de teste configurado.",
     )
     confirmado = st.checkbox(f"Confirmo: {total} pessoa(s) vão receber a ata", value=False,
                              key=f"confirma_envio_{chave}")
@@ -70,12 +70,10 @@ def formulario_aprovacao(ata_id: int, total: int, chave: str, chave_mensagens: s
     Devolve True se aprovou (as mensagens ficam em `chave_mensagens`)."""
     with st.form(f"aprovar_{chave}_{ata_id}", border=False):
         enviar = st.form_submit_button("✅ Aprovar ata", type="primary", key=f"principal_aprovar_{chave}_{ata_id}")
-        st.caption("Aprovar envia a ata por e-mail (n8n) e, se você pedir, cria os cartões no Trello.")
+        st.caption("Aprovar envia a ata por e-mail e, se você pedir, cria os cartões no Trello.")
         with st.expander("Opções da aprovação"):
             por = st.text_input("Aprovado por", value=revisao.revisor_padrao(), disabled=servicos.modo_demo())
-            trello = st.checkbox("Criar os cartões no Trello",
-                                 help=None if servicos.modo_demo() else
-                                 "Também ligado por TRELLO_ENVIO_AUTOMATICO=1 no .env.")
+            trello = st.checkbox("Criar os cartões no Trello")
             producao, confirmar_total, ok = _opcao_producao(total, f"aprovar_{chave}_{ata_id}")
     if not enviar:
         return False
@@ -104,7 +102,7 @@ def botao_baixar(html: str, nome: str, principal: bool) -> None:
 
 
 def _reenviar(ata_id: int, total: int) -> None:
-    st.caption("Gera o HTML de novo e avisa o n8n, com as mesmas regras do envio normal. Fica na auditoria.")
+    st.caption("Envia a ata por e-mail de novo, com as mesmas regras do envio normal. Fica registrado na auditoria.")
     with st.form(f"reenviar_{ata_id}", border=False):
         por = st.text_input("Pedido por", value=revisao.revisor_padrao(), disabled=servicos.modo_demo())
         producao, confirmar_total, ok = _opcao_producao(total, f"reenviar_{ata_id}")
@@ -131,7 +129,7 @@ def _destinatarios(registro) -> None:
     else:
         comum.vazio("Sem destinatários", "Informe os e-mails para a ata ser enviada.", "📧")
     try:
-        st.caption(f"Envio agora: {servicos.plano_de_envio(registro.id).descricao()}")
+        st.caption(f"Envio agora: {comum.para_tela(servicos.plano_de_envio(registro.id).descricao())}")
     except Exception as erro:  # noqa: BLE001 - a prévia nunca derruba a página
         comum.mostrar_erro(erro)
     if registro.status_revisao != "rascunho":
@@ -207,8 +205,8 @@ def _excluir(ata_id: int) -> None:
     mensagens = [
         ("success", f"Ata #{ata_id} excluída com {resultado.tarefas} tarefa(s). "
                     f"HTMLs apagados: {len(resultado.htmls)}; transcrições em cache: {len(resultado.transcricoes)}."),
-        ("info", f"Backup do banco antes da exclusão: {resultado.backup.name}. Ele ainda contém "
-                 "a ata até sair pela retenção (limpar-dados)."),
+        ("info", "Uma cópia de segurança foi feita antes da exclusão. Ela ainda contém a ata até "
+                 "ser apagada pela limpeza automática de dados antigos."),
     ]
     if resultado.cartoes and resultado.cartoes_arquivados:
         mensagens.append(("success", f"Cartões arquivados no Trello: {resultado.cartoes_arquivados}."))

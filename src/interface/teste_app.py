@@ -161,7 +161,7 @@ def _mostrar(resultado: tp.Resultado, indice: int) -> None:
     comum.mostrar_ata_em_abas(resultado.ata, transcricao=resultado.transcricao, html=resultado.html)
     with st.expander("✉️ Prévia do e-mail (simulação)"):
         st.info("**Simulação:** nada é enviado. Na instalação real, a ata aprovada vai por e-mail "
-                "aos participantes (via n8n).", icon="✉️")
+                "aos participantes.", icon="✉️")
         st.markdown(f"**Para:** participantes da reunião (simulado)  \n**Assunto:** {tema.esc(resultado.assunto_email)}")
         comum.previa_html(resultado.html, 480)
 
