@@ -64,8 +64,11 @@ class _Gemini:
         self.audios_extraidos: list[Path] = []
 
     def upload(self, *, file, config):
-        assert Path(file).is_file()
-        self.enviados.append((Path(file), config.mime_type))
+        # O envio passa o arquivo ABERTO (com um caminho, o SDK põe o nome no
+        # cabeçalho HTTP, que só aceita ASCII); aqui registra de onde ele veio.
+        assert not isinstance(file, (str, Path)) and file.readable() and not file.closed
+        assert Path(file.name).is_file() and config.display_name.isascii()
+        self.enviados.append((Path(file.name), config.mime_type))
         return types.File(name="files/gravacao", state=types.FileState.ACTIVE)
 
     def delete(self, *, name):

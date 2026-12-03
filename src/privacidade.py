@@ -28,6 +28,7 @@ import ambiente
 
 import auditoria
 import database
+from nomes import nome_seguro
 from integracao_trello import arquivar_cartoes
 
 _RAIZ = Path(__file__).resolve().parent.parent
@@ -210,7 +211,9 @@ def _arquivos_da_ata(arquivo_origem: str) -> tuple[list[Path], list[Path]]:
     """HTMLs (ata_<nome>_AAAAMMDD_HHMM[_rascunho].html) e a transcrição em
     cache (<nome>.txt) gerados a partir deste arquivo."""
     base = Path(arquivo_origem).stem
-    padrao = re.compile(rf"^ata_{re.escape(base)}_\d{{8}}_\d{{4}}(?:_rascunho)?\.html$")
+    # O HTML usa o nome seguro (ASCII); HTMLs antigos podem ter o nome original.
+    nomes = "|".join(re.escape(n) for n in dict.fromkeys((nome_seguro(base), base)))
+    padrao = re.compile(rf"^ata_(?:{nomes})_\d{{8}}_\d{{4}}(?:_rascunho)?\.html$")
     htmls = sorted(p for p in _arquivos(PASTA_SAIDA, "*.html") if padrao.match(p.name))
     cache = PASTA_TRANSCRICOES / f"{base}.txt"
     return htmls, ([cache] if cache.is_file() else [])

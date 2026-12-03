@@ -19,6 +19,7 @@ from pathlib import Path
 import ambiente
 from database import normalizar
 from models import Ata
+from nomes import nome_seguro
 
 _RAIZ = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = _RAIZ / "output"
@@ -301,6 +302,8 @@ def salvar_html(
     pasta.mkdir(parents=True, exist_ok=True)
     momento = datetime.now().strftime("%Y%m%d_%H%M")
     sufixo = "_rascunho" if rascunho else ""
-    caminho = pasta / f"ata_{Path(nome_arquivo_origem).stem}_{momento}{sufixo}.html"
+    # Nome ASCII: o n8n procura o arquivo por padrão (acentos, espaços, `[`, `*`...
+    # no nome da reunião quebrariam a busca). O nome original fica no HTML e no banco.
+    caminho = pasta / f"ata_{nome_seguro(Path(nome_arquivo_origem).stem)}_{momento}{sufixo}.html"
     caminho.write_text(gerar_html(ata, nome_arquivo_origem, rascunho=rascunho), encoding="utf-8")
     return caminho

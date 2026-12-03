@@ -23,6 +23,7 @@ from pathlib import Path
 
 import ambiente
 import httpx
+from nomes import nome_seguro
 import imageio_ffmpeg
 from google import genai
 from google.genai import errors as genai_errors
@@ -104,7 +105,8 @@ def extrair_audio(caminho_video: Path) -> Path:
     Mono, 16 kHz e 32 kbps bastam para voz. Quem chama apaga o arquivo.
     """
     caminho_video = Path(caminho_video)
-    caminho_audio = Path(tempfile.mkdtemp(prefix="agenteht_")) / f"{caminho_video.stem}.mp3"
+    # Nome ASCII no temporário: ele é o arquivo que sobe para a Files API.
+    caminho_audio = Path(tempfile.mkdtemp(prefix="agenteht_")) / f"{nome_seguro(caminho_video.stem)}.mp3"
     try:
         comando = [
             imageio_ffmpeg.get_ffmpeg_exe(),
@@ -142,14 +144,21 @@ def _com_retry[T](chamada: Callable[[], T]) -> T:
             time.sleep(espera)
 
 
+def _subir(cliente: genai.Client, caminho_audio: Path, mime: str) -> types.File:
+    """Um envio: o arquivo vai ABERTO (não o caminho), porque com um caminho o
+    SDK põe o nome no cabeçalho X-Goog-Upload-File-Name, que só aceita ASCII:
+    "reunião.mp3" dava UnicodeEncodeError. O nome exibido no Gemini é ASCII."""
+    nome = f"{nome_seguro(caminho_audio.stem)}{caminho_audio.suffix.lower()}"
+    with open(caminho_audio, "rb") as arquivo:
+        return cliente.files.upload(
+            file=arquivo, config=types.UploadFileConfig(mime_type=mime, display_name=nome)
+        )
+
+
 def _enviar(cliente: genai.Client, caminho_audio: Path) -> types.File:
     """Envia o áudio pela Files API e espera ele ficar pronto para uso."""
     mime = _MIME_AUDIO[caminho_audio.suffix.lower()]
-    enviado = _com_retry(
-        lambda: cliente.files.upload(
-            file=caminho_audio, config=types.UploadFileConfig(mime_type=mime)
-        )
-    )
+    enviado = _com_retry(lambda: _subir(cliente, caminho_audio, mime))
     limite = time.monotonic() + MAX_ESPERA_PROCESSAMENTO_S
     while enviado.state == types.FileState.PROCESSING and time.monotonic() < limite:
         time.sleep(INTERVALO_PROCESSAMENTO_S)
