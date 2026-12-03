@@ -288,7 +288,7 @@ def test_configuracao_segura_nunca_mostra_valores(monkeypatch):
     assert estado["Credenciais configuradas"] == "sim"
     assert estado["Listas configuradas"] == "1 de 3"
     assert estado["E-mail de teste"] == "t***@exemplo.com"
-    assert estado["Webhook da ata"] == "personalizado"
+    assert estado["Serviço de envio"] == "personalizado"
     assert estado["Revisão humana ligada"] == "não"
     assert estado["Modo demonstração"] == "não"
 
@@ -296,7 +296,7 @@ def test_configuracao_segura_nunca_mostra_valores(monkeypatch):
 def test_configuracao_sem_nada_definido():
     estado = {i.nome: i.valor for i in servicos.configuracao_segura()}
     assert estado["Chave da API configurada"] == "não"
-    assert estado["Webhook da ata"] == "padrão (local)"
+    assert estado["Serviço de envio"] == "padrão (neste computador)"
     assert estado["Revisão humana ligada"] == "sim"
     assert estado["Retenção de transcrições e HTMLs (dias)"] == "90"
 

@@ -129,7 +129,7 @@ def _opcoes() -> dict:
             st.warning("A ata será aprovada e enviada **sem conferência humana**. Isso fica "
                        "registrado na auditoria.", icon="⚡")
             producao = st.checkbox("Enviar aos destinatários reais", value=False,
-                                   help="Desmarcado, vale o modo teste: tudo vai para o endereço de teste do .env.")
+                                   help="Desmarcado, a ata vai só para o e-mail de teste configurado.")
             if producao:
                 confirmado = st.checkbox(f"Confirmo: {total} pessoa(s) vão receber a ata",
                                          value=False, disabled=total == 0)
@@ -182,7 +182,7 @@ def _passo_ver(estado: dict) -> None:
         return
     resultado: servicos.ResultadoAnalise = estado["resultado"]
     for aviso in resultado.avisos:
-        st.warning(aviso, icon="⚠️")
+        st.warning(comum.para_tela(aviso), icon="⚠️")
 
     if resultado.ata_id is None:
         st.warning("A ata foi gerada, mas não foi gravada no histórico.", icon="⚠️")
@@ -205,7 +205,7 @@ def _passo_ver(estado: dict) -> None:
             st.warning("Ata aprovada automaticamente, sem conferência humana (registrado na auditoria).", icon="⚡")
             for efeito in (resultado.aprovacao.html, resultado.aprovacao.email):
                 tipo = "info" if efeito.simulado else "success" if efeito.ok else "warning"
-                getattr(st, tipo)(efeito.mensagem, icon="ℹ️" if efeito.simulado else None)
+                getattr(st, tipo)(comum.para_tela(efeito.mensagem), icon="ℹ️" if efeito.simulado else None)
         html = servicos.html_da_ata(resultado.ata_id)
         _botoes_finais(html, str(resultado.ata_id), principal_baixar=True)
     if resultado.destinatarios:

@@ -11,6 +11,7 @@ escapam todo texto vindo de dados).
 """
 
 import base64
+import re
 import threading
 from pathlib import Path
 
@@ -139,9 +140,35 @@ def apos_alteracao() -> None:
 # ── Mensagens que sobrevivem ao st.rerun ──────────────────────────────────
 
 
+# Mensagens de módulos que a linha de comando também usa (e-mail, Trello) citam
+# variáveis do .env e comandos, úteis no terminal. Na tela, viram texto simples.
+_SEM_CODIGO = [
+    (re.compile(r"\s*\((?:use:\s*)?`?python [^)]*\)"), ""),
+    (re.compile(r"`?python src/main\.py[^`\n]*`?"), "a rotina do agente"),
+    (re.compile(r"\bConfigure [A-Z][A-Z0-9_, ]+ no \.env[^.]*\."), "Falta concluir a configuração do Trello."),
+    (re.compile(r"\s*\((?:[A-Z][A-Z0-9_]+(?:,? (?:ou|e) |, )?)+(?: no \.env)?\)"), ""),
+    (re.compile(r"\s*\(veja o \.env\)"), ""),
+    (re.compile(r"\s*\(o n8n está rodando\?\)"), ""),
+    (re.compile(r"\bcom https?://[^\s)]*[^\s).,;:]"), "com o serviço de envio"),
+    (re.compile(r"https?://[^\s)]*[^\s).,;:]"), "o serviço de envio"),
+    (re.compile(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]+(?:=\S+)?"), "a configuração"),
+    (re.compile(r"\b(?:no|do) \.env\b"), "nas configurações"),
+    (re.compile(r"\.env\b"), "configurações"),
+    (re.compile(r"\bo n8n\b"), "o serviço de e-mail"),
+    (re.compile(r"\bn8n\b"), "serviço de e-mail"),
+]
+
+
+def para_tela(texto: str) -> str:
+    """Texto para o usuário: sem comandos, variáveis do .env, URLs nem nomes técnicos."""
+    for padrao, troca in _SEM_CODIGO:
+        texto = padrao.sub(troca, texto)
+    return re.sub(r"\s{2,}", " ", texto).strip()
+
+
 def guardar_mensagens(chave: str, mensagens: list[tuple[str, str]]) -> None:
     """[(tipo, texto)] com tipo em success/info/warning/error; textos sanitizados."""
-    st.session_state[chave] = [(tipo, auditoria.limpar_mensagem(texto)) for tipo, texto in mensagens]
+    st.session_state[chave] = [(tipo, para_tela(auditoria.limpar_mensagem(texto))) for tipo, texto in mensagens]
 
 
 def mostrar_mensagens(chave: str) -> None:
@@ -150,7 +177,7 @@ def mostrar_mensagens(chave: str) -> None:
 
 
 def mostrar_erro(erro: Exception) -> None:
-    st.error(auditoria.limpar_mensagem(str(erro)), icon="❌")
+    st.error(para_tela(auditoria.limpar_mensagem(str(erro))), icon="❌")
 
 
 # ── Ata ───────────────────────────────────────────────────────────────────

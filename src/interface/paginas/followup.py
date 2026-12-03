@@ -17,8 +17,8 @@ def render() -> None:
 def _followup() -> None:
     comum.secao("Follow-up das tarefas vencidas", "Simulação: mostra o que seria cobrado e de quem, sem enviar nada.", "📬")
     st.caption(
-        "O envio real (n8n) e a limpeza de dados reais ficam só na linha de comando: "
-        "`python src/main.py followup` e `python src/main.py limpar-dados --aplicar`."
+        "Esta tela só mostra o que seria cobrado. As cobranças de verdade são enviadas pela rotina "
+        "agendada do follow-up, fora da interface."
     )
     if not st.button("📬 Simular follow-up"):
         return
@@ -46,7 +46,7 @@ def _followup() -> None:
             hide_index=True, width="stretch",
         )
     if simulacao.sem_email:
-        st.warning("Sem e-mail em config/responsaveis.json (não seriam cobrados): " + ", ".join(
+        st.warning("Sem e-mail cadastrado (não seriam cobrados): " + ", ".join(
             f"{nome} ({n})" for nome, n in simulacao.sem_email.items()), icon="📇")
     if simulacao.cobradas_recentemente:
         st.caption(f"{simulacao.cobradas_recentemente} tarefa(s) cobradas recentemente ficariam de fora.")
